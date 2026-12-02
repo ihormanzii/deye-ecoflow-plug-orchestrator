@@ -10,6 +10,19 @@ services:
       - matter-data:/data
       - ./matter-data:/matter-backup:ro
     restart: unless-stopped
+    # Only /data (Matter store) and /tmp (health status file) are writable.
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: '3'
 
 volumes:
   matter-data:

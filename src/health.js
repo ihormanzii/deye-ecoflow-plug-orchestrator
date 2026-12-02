@@ -1,9 +1,8 @@
 import { rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 
 // The Docker HEALTHCHECK reports unhealthy while this file exists; it lists the failing checks.
-export const UNHEALTHY_FILE = join(tmpdir(), 'deye-ecoflow-plug-orchestrator-unhealthy');
+// Keep this path in sync with the Dockerfile.
+export const UNHEALTHY_FILE = '/tmp/deye-ecoflow-plug-orchestrator-unhealthy';
 
 // Tracks consecutive failures per check and keeps the unhealthy file in sync. The service never exits
 // because of a failing check: it keeps polling and clears the file once the checks pass again.
