@@ -1,8 +1,12 @@
 import { setTimeout as wait } from 'node:timers/promises';
 import { ConfigError, readConfig } from './config.js';
 import { DeyeClient } from './deye.js';
+import { Health } from './health.js';
 import { importMatterBackup } from './matter-storage.js';
 import { runCycle } from './orchestrator.js';
+
+// Consecutive failed checks (one per poll) before the container reports unhealthy.
+const UNHEALTHY_THRESHOLD = 3;
 
 function logger(level) {
   return {
@@ -28,6 +32,8 @@ async function main() {
   } catch (error) {
     throw new ConfigError(`Could not import the Matter backup (${error?.code ?? 'Error'})`);
   }
+  const health = new Health({ log, threshold: UNHEALTHY_THRESHOLD });
+  await health.reset();
   const deye = new DeyeClient(config.deye);
   const { MatterController, MatterError } = await import('./matter.js');
   const matter = await MatterController.open(config.matter);
@@ -45,7 +51,7 @@ async function main() {
 
     while (!signal.aborted) {
       const started = performance.now();
-      await runCycle({ deye, matter, nodeIds, log, signal });
+      await health.record(await runCycle({ deye, matter, nodeIds, log, signal }));
       if (!signal.aborted) {
         await wait(Math.max(0, config.pollIntervalMs - (performance.now() - started)), undefined, { signal });
       }

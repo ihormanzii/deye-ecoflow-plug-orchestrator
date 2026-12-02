@@ -44,3 +44,27 @@ test('keeps all plugs untouched when Deye reports unknown or fails', async () =>
     assert.match(messages[0], /^UNKNOWN/);
   }
 });
+
+test('reports health checks only for what the cycle exercised', async () => {
+  const deyeAuth = 'Deye authentication rejected';
+  const matterError = Object.assign(new Error('node is not commissioned'), { name: 'MatterError' });
+  const timeout = Object.assign(new Error('no response within 15 s'), { name: 'MatterError', unreachable: true });
+
+  let { cycle } = setup(async () => { throw new DeyeError('Deye authentication was rejected', 'auth'); });
+  assert.deepEqual(await runCycle(cycle), new Map([[deyeAuth, false]]));
+
+  ({ cycle } = setup(async () => { throw new DeyeError('Deye telemetry request timed out'); }));
+  assert.deepEqual(await runCycle(cycle), new Map());
+
+  ({ cycle } = setup(async () => ({ state: UNKNOWN, reason: 'stale telemetry' })));
+  assert.deepEqual(await runCycle(cycle), new Map([[deyeAuth, true]]));
+
+  ({ cycle } = setup(async () => ({ state: GRID_ON }), async id => {
+    if (id === 2n) throw matterError;
+    if (id === 3n) throw timeout;
+    return false;
+  }));
+  assert.deepEqual(await runCycle(cycle), new Map([
+    [deyeAuth, true], ['Matter node 1 unreachable', true], ['Matter node 3 unreachable', false],
+  ]));
+});

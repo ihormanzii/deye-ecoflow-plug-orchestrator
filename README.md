@@ -65,9 +65,18 @@ Use a Matter-certified EcoFlow Smart Plug on the same LAN. The app pairs with pl
 | `MATTER_MDNS_NETWORK_INTERFACE` | Optional interface name inside the guest for mDNS on a multi-interface host. |
 | `LOG_LEVEL` | `INFO`, `WARN`, or `ERROR`. |
 
+## Health check
+
+The container keeps running regardless of telemetry or plug problems, but Docker marks it `unhealthy` in two cases:
+
+- Deye rejects the login (for example after a password or app secret change) for 3 polls in a row.
+- A configured plug stops answering over Matter (for example after its IP address changed) for 3 polls in a row. A plug that answers with an error is not counted.
+
+Plugs are only checked when the grid state is known, so a long `UNKNOWN` period neither raises nor clears a plug problem. The service logs one `Unhealthy: …` warning when a problem starts and one `Recovered: …` message when it clears, and the status returns to `healthy` on its own. Check it with `docker compose ps` or `docker inspect --format '{{json .State.Health}}' <container>`. Docker does not restart an unhealthy container, so the service keeps retrying every poll.
+
 ## Limits and tests
 
 - Outage response depends on the logger uploading valid voltage telemetry and on the Mac, router, and plugs staying reachable. If the Deye logger or internet goes offline during an outage, the controller reports `UNKNOWN` until it has fresh telemetry.
 - Commissioning requires an IP-accessible pairing window. A plug that only advertises over Bluetooth at that stage must first join Wi-Fi through the EcoFlow app. Local commissioning uses Matter's setup code and cryptographic checks without querying the public attestation ledger, so the controller does not perform the ledger-backed trust-chain and revocation checks.
-- Run `npm test` for the configuration, mocked Deye REST, and orchestration tests.
+- Run `npm test` for the configuration, mocked Deye REST, orchestration, health, and mocked Matter plug tests.
 - The live checks covered Deye telemetry, switching two physical plugs with simulated grid states, and reading both plugs from Docker Desktop over IPv4 using the imported controller data.

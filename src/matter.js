@@ -11,6 +11,12 @@ const fabricLabel = 'Deye EcoFlow Orchestrator';
 
 export class MatterError extends Error {
   name = 'MatterError';
+
+  // unreachable: the plug did not respond, as opposed to responding with something unusable.
+  constructor(message, { unreachable = false } = {}) {
+    super(message);
+    this.unreachable = unreachable;
+  }
 }
 
 export class MatterController {
@@ -100,6 +106,17 @@ export class MatterController {
 
     const deadline = AbortSignal.timeout(this.config.operationTimeoutMs);
     const abort = signal ? AbortSignal.any([signal, deadline]) : deadline;
+    try {
+      return await this.#sync(peer, desired, abort);
+    } catch (error) {
+      if (deadline.aborted && !signal?.aborted && !(error instanceof MatterError)) {
+        throw new MatterError(`no response within ${this.config.operationTimeoutMs / 1000} s`, { unreachable: true });
+      }
+      throw error;
+    }
+  }
+
+  async #sync(peer, desired, abort) {
     const request = Read(
       Read.Attribute({ cluster: Descriptor, attributes: 'deviceTypeList' }),
       Read.Attribute({ cluster: OnOff, attributes: 'onOff' }),

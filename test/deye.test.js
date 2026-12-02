@@ -74,3 +74,69 @@ test('uses the documented REST requests and renews a rejected bearer token once'
   assert.equal(calls[3].headers.authorization, 'Bearer renewed');
   assert.deepEqual(JSON.parse(calls[3].body), { deviceList: ['inverter'], deviceType: 'INVERTER' });
 });
+
+const clientConfig = {
+  apiUrl: 'https://deye.example', appId: 'example-id', appSecret: 'example-secret',
+  email: 'example@example.test', password: 'example-password', deviceSn: 'inverter', timeoutMs: 1000, grid,
+};
+
+function scriptedClient(responses) {
+  const paths = [];
+  const client = new DeyeClient(clientConfig, async url => {
+    paths.push(new URL(url).pathname);
+    const next = responses.shift();
+    return next instanceof Response || !('success' in next) ? next : Response.json(next);
+  });
+  return { client, paths };
+}
+
+test('classifies credential rejection as an auth failure and server errors as transient', async () => {
+  let cancelled = false;
+  const serverError = { ok: false, status: 503, body: { cancel: async () => { cancelled = true; } } };
+  const { client } = scriptedClient([
+    { success: false, code: '2101006' },
+    new Response('denied', { status: 403 }),
+    serverError,
+    { success: true, accessToken: 'token', expiresIn: '-1' },
+  ]);
+
+  for (const kind of ['auth', 'auth', undefined, 'auth']) {
+    await assert.rejects(client.getGridStatus(), error => error.kind === kind);
+  }
+  assert.equal(cancelled, true);
+});
+
+test('treats a token rejected again right after renewal as an auth failure', async () => {
+  const { client, paths } = scriptedClient([
+    { success: true, accessToken: 'first', expiresIn: '3600' },
+    new Response('', { status: 401 }),
+    { success: true, accessToken: 'second', expiresIn: '3600' },
+    { success: false, code: '2101019' },
+  ]);
+  await assert.rejects(client.getGridStatus(), error => error.kind === 'auth');
+  assert.equal(paths.length, 4);
+});
+
+test('a rejected telemetry request is not mistaken for a login failure', async () => {
+  const { client } = scriptedClient([
+    { success: true, accessToken: 'token', expiresIn: '3600' },
+    { success: false, code: '2104001' },
+  ]);
+  await assert.rejects(client.getGridStatus(), error => error.kind === 'rejected');
+});
+
+test('renews the token up to one minute before it expires', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 0 });
+  const token = { success: true, accessToken: 'token', expiresIn: '600' };
+  const empty = { success: true, deviceDataList: [] };
+  const { client, paths } = scriptedClient([token, empty, empty, token, empty]);
+
+  await client.getGridStatus();
+  t.mock.timers.setTime(539_000);
+  await client.getGridStatus();
+  t.mock.timers.setTime(541_000);
+  await client.getGridStatus();
+  assert.deepEqual(paths, [
+    '/v1.0/account/token', '/v1.0/device/latest', '/v1.0/device/latest', '/v1.0/account/token', '/v1.0/device/latest',
+  ]);
+});

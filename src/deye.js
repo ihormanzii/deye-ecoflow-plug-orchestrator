@@ -34,10 +34,12 @@ export function gridStatus(device, { keys, offMax, onMin, maxAge }, now = Date.n
   return { state: UNKNOWN, reason: 'grid voltage is inconclusive' };
 }
 
+// kind: undefined for transient failures, 'rejected' for a definitive refusal, 'token' for a rejected bearer
+// token, or 'auth' when Deye refuses the account credentials.
 export class DeyeError extends Error {
-  constructor(message, authRejected = false) {
+  constructor(message, kind) {
     super(message);
-    this.authRejected = authRejected;
+    this.kind = kind;
   }
 }
 
@@ -66,9 +68,14 @@ export class DeyeClient {
     } catch {
       throw new DeyeError(`${label} ${deadline.aborted ? 'timed out' : 'failed to return a JSON response'}`);
     }
-    if (!response.ok) throw new DeyeError(`${label} returned HTTP ${response.status}`, response.status === 401);
+    if (!response.ok) {
+      // Release the unread body so the connection is freed now rather than at garbage collection.
+      response.body?.cancel().catch(() => {});
+      const kind = response.status === 401 ? 'token' : response.status < 500 ? 'rejected' : undefined;
+      throw new DeyeError(`${label} returned HTTP ${response.status}`, kind);
+    }
     if (data?.success !== true) {
-      throw new DeyeError(`${label} was rejected`, String(data?.code) === '2101019');
+      throw new DeyeError(`${label} was rejected`, String(data?.code) === '2101019' ? 'token' : 'rejected');
     }
     return data;
   }
@@ -78,13 +85,18 @@ export class DeyeClient {
     const { apiUrl, appId, appSecret, email, password } = this.config;
     const url = new URL('/v1.0/account/token', apiUrl);
     url.searchParams.set('appId', appId);
-    const data = await this.#post(url, {
-      appSecret, email, password: createHash('sha256').update(password).digest('hex'),
-    }, 'Deye authentication', signal);
+    let data;
+    try {
+      data = await this.#post(url, {
+        appSecret, email, password: createHash('sha256').update(password).digest('hex'),
+      }, 'Deye authentication', signal);
+    } catch (error) {
+      throw error.kind ? new DeyeError(error.message, 'auth') : error;
+    }
     const token = typeof data.accessToken === 'string' ? data.accessToken.trim().replace(/^Bearer\s+/i, '') : '';
     const expiresIn = Number(data.expiresIn);
     if (!token || /\s/.test(token) || !Number.isSafeInteger(expiresIn) || expiresIn <= 0) {
-      throw new DeyeError('Deye returned an invalid token or expiry');
+      throw new DeyeError('Deye returned an invalid token or expiry', 'auth');
     }
     this.#token = `Bearer ${token}`;
     // Renew up to one minute early, while retaining most of even a short-lived token.
@@ -102,10 +114,14 @@ export class DeyeClient {
     try {
       data = await latest();
     } catch (error) {
-      if (!error.authRejected) throw error;
+      if (error.kind !== 'token') throw error;
       this.#token = undefined;
       await this.#authenticate(signal);
-      data = await latest();
+      try {
+        data = await latest();
+      } catch (retryError) {
+        throw retryError.kind === 'token' ? new DeyeError('Deye rejected a freshly issued token', 'auth') : retryError;
+      }
     }
 
     const devices = Array.isArray(data.deviceDataList)
