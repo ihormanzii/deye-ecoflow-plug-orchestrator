@@ -67,7 +67,7 @@ export function readConfig(env) {
 
   let pairing;
   if (env.MATTER_PAIRING?.trim()) {
-    const match = /^([^:]+):((?:\d{11}|\d{21})|MT:[0-9A-Z.\-]+)$/.exec(env.MATTER_PAIRING.trim());
+    const match = /^([^:]+):((?:\d{11}|\d{21})|MT:[0-9A-Z.-]+)$/.exec(env.MATTER_PAIRING.trim());
     if (!match) throw new ConfigError('MATTER_PAIRING must contain a node ID and a Matter setup code');
     const id = nodeId(match[1], 'MATTER_PAIRING');
     if (!nodeIds.includes(id)) throw new ConfigError('MATTER_PAIRING node ID must be in MATTER_NODE_IDS');

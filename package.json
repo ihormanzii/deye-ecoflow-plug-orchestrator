@@ -7,9 +7,15 @@
   },
   "scripts": {
     "start": "node --env-file-if-exists=.env src/deye-ecoflow-plug-orchestrator.js",
-    "test": "node --test"
+    "test": "node --test",
+    "lint": "eslint ."
   },
   "dependencies": {
     "@matter/main": "0.18.1"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "eslint": "^10.16.0",
+    "globals": "^17.15.0"
   }
 }
