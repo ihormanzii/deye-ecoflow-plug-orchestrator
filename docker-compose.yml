@@ -6,6 +6,7 @@ services:
     env_file: .env
     environment:
       MATTER_BACKUP_PATH: /matter-backup
+      TZ: Europe/Kyiv
     volumes:
       - matter-data:/data
       - ./matter-data:/matter-backup:ro

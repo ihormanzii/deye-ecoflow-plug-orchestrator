@@ -8,10 +8,18 @@ import { runCycle } from './orchestrator.js';
 // Consecutive failed checks (one per poll) before the container reports unhealthy.
 const UNHEALTHY_THRESHOLD = 3;
 
+// Local time (TZ) with its UTC offset, e.g. 2026-12-03 01:37:23 +02:00, so DST changes stay unambiguous.
+function timestamp(date = new Date()) {
+  const offset = -date.getTimezoneOffset();
+  const local = new Date(date.getTime() + offset * 60_000).toISOString().slice(0, 19).replace('T', ' ');
+  const pad = value => String(value).padStart(2, '0');
+  return `${local} ${offset < 0 ? '-' : '+'}${pad(Math.floor(Math.abs(offset) / 60))}:${pad(Math.abs(offset) % 60)}`;
+}
+
 function logger(level) {
   return {
-    info: message => { if (level === 'INFO') console.info(new Date().toISOString(), 'INFO', message); },
-    warn: message => { if (level !== 'ERROR') console.warn(new Date().toISOString(), 'WARN', message); },
+    info: message => { if (level === 'INFO') console.info(timestamp(), 'INFO', message); },
+    warn: message => { if (level !== 'ERROR') console.warn(timestamp(), 'WARN', message); },
   };
 }
 
@@ -68,6 +76,6 @@ async function main() {
 try {
   await main();
 } catch (error) {
-  console.error(new Date().toISOString(), 'ERROR', error instanceof ConfigError ? error.message : `Service stopped (${error?.name ?? 'Error'})`);
+  console.error(timestamp(), 'ERROR', error instanceof ConfigError ? error.message : `Service stopped (${error?.name ?? 'Error'})`);
   process.exitCode = 1;
 }
