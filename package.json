@@ -1,0 +1,15 @@
+{
+  "name": "deye-ecoflow-plug-orchestrator",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": "^24.0.0"
+  },
+  "scripts": {
+    "start": "node --env-file-if-exists=.env src/deye-ecoflow-plug-orchestrator.js",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "@matter/main": "0.18.1"
+  }
+}

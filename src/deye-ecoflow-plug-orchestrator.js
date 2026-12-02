@@ -1,0 +1,59 @@
+import { setTimeout as wait } from 'node:timers/promises';
+import { ConfigError, readConfig } from './config.js';
+import { DeyeClient } from './deye.js';
+import { runCycle } from './orchestrator.js';
+
+function logger(level) {
+  return {
+    info: message => { if (level === 'INFO') console.info(new Date().toISOString(), 'INFO', message); },
+    warn: message => { if (level !== 'ERROR') console.warn(new Date().toISOString(), 'WARN', message); },
+  };
+}
+
+async function main() {
+  const config = readConfig(process.env);
+  const log = logger(config.logLevel);
+  const shutdown = new AbortController();
+  const { signal } = shutdown;
+  const stop = () => shutdown.abort();
+  process.once('SIGINT', stop);
+  process.once('SIGTERM', stop);
+  process.umask(0o077);
+
+  const deye = new DeyeClient(config.deye);
+  const { MatterController, MatterError } = await import('./matter.js');
+  const matter = await MatterController.open(config.matter);
+  try {
+    const { pairing, nodeIds } = config.matter;
+    if (pairing && !signal.aborted) {
+      try {
+        log.info(`Matter node ${pairing.id} ${await matter.commission(pairing, signal) ? 'commissioned' : 'already commissioned'}`);
+      } catch (error) {
+        if (!signal.aborted) {
+          log.warn(`Matter node ${pairing.id} commissioning failed (${error instanceof MatterError ? error.message : error?.name})`);
+        }
+      }
+    }
+
+    while (!signal.aborted) {
+      const started = performance.now();
+      await runCycle({ deye, matter, nodeIds, log, signal });
+      if (!signal.aborted) {
+        await wait(Math.max(0, config.pollIntervalMs - (performance.now() - started)), undefined, { signal });
+      }
+    }
+  } catch (error) {
+    if (!signal.aborted || error?.name !== 'AbortError') throw error;
+  } finally {
+    await matter.close();
+    process.removeListener('SIGINT', stop);
+    process.removeListener('SIGTERM', stop);
+  }
+}
+
+try {
+  await main();
+} catch (error) {
+  console.error(new Date().toISOString(), 'ERROR', error instanceof ConfigError ? error.message : `Service stopped (${error?.name ?? 'Error'})`);
+  process.exitCode = 1;
+}
