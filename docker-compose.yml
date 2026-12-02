@@ -1,0 +1,12 @@
+services:
+  orchestrator:
+    build: .
+    network_mode: ${DOCKER_NETWORK_MODE:-host}
+    init: true
+    env_file: .env
+    volumes:
+      - matter-data:/data
+    restart: unless-stopped
+
+volumes:
+  matter-data:
