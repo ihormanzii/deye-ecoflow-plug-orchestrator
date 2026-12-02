@@ -4,8 +4,11 @@ services:
     network_mode: ${DOCKER_NETWORK_MODE:-host}
     init: true
     env_file: .env
+    environment:
+      MATTER_BACKUP_PATH: /matter-backup
     volumes:
       - matter-data:/data
+      - ./matter-data:/matter-backup:ro
     restart: unless-stopped
 
 volumes:

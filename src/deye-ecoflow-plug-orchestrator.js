@@ -1,6 +1,7 @@
 import { setTimeout as wait } from 'node:timers/promises';
 import { ConfigError, readConfig } from './config.js';
 import { DeyeClient } from './deye.js';
+import { importMatterBackup } from './matter-storage.js';
 import { runCycle } from './orchestrator.js';
 
 function logger(level) {
@@ -20,6 +21,13 @@ async function main() {
   process.once('SIGTERM', stop);
   process.umask(0o077);
 
+  try {
+    if (await importMatterBackup(config.matter.storagePath, config.matter.backupPath)) {
+      log.info('Imported saved Matter controller data');
+    }
+  } catch (error) {
+    throw new ConfigError(`Could not import the Matter backup (${error?.code ?? 'Error'})`);
+  }
   const deye = new DeyeClient(config.deye);
   const { MatterController, MatterError } = await import('./matter.js');
   const matter = await MatterController.open(config.matter);

@@ -76,6 +76,8 @@ export function readConfig(env) {
 
   const storagePath = required('MATTER_STORAGE_PATH');
   if (!isAbsolute(storagePath)) throw new ConfigError('MATTER_STORAGE_PATH must be an absolute path');
+  const backupPath = env.MATTER_BACKUP_PATH?.trim();
+  if (backupPath && !isAbsolute(backupPath)) throw new ConfigError('MATTER_BACKUP_PATH must be an absolute path');
   const logLevel = required('LOG_LEVEL').trim().toUpperCase();
   if (!['INFO', 'WARN', 'ERROR'].includes(logLevel)) throw new ConfigError('LOG_LEVEL must be INFO, WARN, or ERROR');
 
@@ -95,6 +97,7 @@ export function readConfig(env) {
       ipv4Addresses,
       pairing,
       storagePath,
+      backupPath,
       commissioningTimeout: seconds('MATTER_COMMISSIONING_TIMEOUT_SECONDS'),
       operationTimeoutMs: seconds('MATTER_OPERATION_TIMEOUT_SECONDS') * 1000,
       mdnsInterface: env.MATTER_MDNS_NETWORK_INTERFACE?.trim(),

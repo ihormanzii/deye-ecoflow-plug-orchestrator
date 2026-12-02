@@ -21,7 +21,7 @@ DOCKER_NETWORK_MODE=bridge
 MATTER_NODE_IPV4_ADDRESSES=1=192.168.1.40:5540,2=192.168.1.41:5540
 ```
 
-Replace these example addresses with your plugs' addresses. For already paired plugs, [import the controller data](#move-an-existing-controller-to-another-host) before starting Compose. For initial commissioning on a Mac, run the controller natively on the plug LAN so it can discover the pairing window. On Linux, `DOCKER_NETWORK_MODE=host` gives the container LAN access for mDNS discovery and commissioning. [Docker host networking limitations](https://docs.docker.com/engine/network/drivers/host/#limitations)
+Replace these example addresses with your plugs' addresses. For already paired plugs, copy `matter-data/` into the project directory before starting Compose. For initial commissioning on a Mac, run the controller natively on the plug LAN so it can discover the pairing window. On Linux, `DOCKER_NETWORK_MODE=host` gives the container LAN access for mDNS discovery and commissioning. [Docker host networking limitations](https://docs.docker.com/engine/network/drivers/host/#limitations)
 
 For native macOS commissioning, install dependencies with `npm ci` on Node.js 24 and run `MATTER_STORAGE_PATH="$PWD/matter-data" npm start` from the project directory. The local `matter-data/` directory is Git-ignored. To commission an additional plug after migrating to Docker Desktop, stop the Docker controller first and reuse the same Matter data on the Mac.
 
@@ -29,23 +29,16 @@ For native macOS commissioning, install dependencies with `npm ci` on Node.js 24
 
 Stop the source controller before copying its data. Transfer the project files, private `.env`, and the complete `matter-data/` directory to the destination over a trusted connection. The file-based matter.js driver stores each record in its own file. The directory includes fabric credentials, peer identities, and cached endpoint data. Copy it as one unit so the destination can reuse the existing Matter fabric.
 
-On the new host, use the Docker context and project directory you intend to run from. For the supplied Compose file, keep `MATTER_STORAGE_PATH=/data/matter`, retain the paired IDs in `MATTER_NODE_IDS`, and leave `MATTER_PAIRING` empty. Import the snapshot into the fresh volume before starting the service:
+On the new host, run Compose from the project directory that contains `.env` and `matter-data/controller/`. Keep `MATTER_STORAGE_PATH=/data/matter`, retain the paired IDs in `MATTER_NODE_IDS`, and leave `MATTER_PAIRING` empty. Start the service with:
 
 ```sh
-docker compose build &&
-tar --format=ustar -C matter-data -cf - . | docker compose run --rm --no-deps -T --entrypoint sh orchestrator -ec '
-  umask 077
-  mkdir -p "$MATTER_STORAGE_PATH"
-  if [ -n "$(ls -A "$MATTER_STORAGE_PATH")" ]; then
-    echo "Matter storage already contains data" >&2
-    exit 1
-  fi
-  tar -xf - -C "$MATTER_STORAGE_PATH"
-  test -d "$MATTER_STORAGE_PATH/controller"
-' &&
-docker compose up -d &&
+docker compose up -d --build
 docker compose logs -f orchestrator
 ```
+
+Compose mounts the local `matter-data/` directory read-only as the backup. On startup, the service copies its controller data into the named Docker volume if the active store is empty. Look for `Imported saved Matter controller data` on the first startup of a migrated controller. Subsequent starts use the active store in the volume.
+
+If Compose already started without the backup and reports `node is not commissioned`, confirm the project has `matter-data/controller/`. For that unpaired installation, set `MATTER_STORAGE_PATH=/data/matter-restored` in `.env` and run `docker compose up -d --build` again. This imports into a fresh path in the same volume and keeps the previous store available. A working installation should keep its current storage path.
 
 Keep the original directory as a private backup. Run one copy of the controller fabric at a time, and use `docker compose down` to preserve the volume when stopping the deployment. On the Mac mini, the container restart policy takes effect once Docker Desktop is running.
 

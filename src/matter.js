@@ -94,7 +94,9 @@ export class MatterController {
 
   async syncPlug(id, desired, signal) {
     const peer = this.#peer(id);
-    if (!peer?.lifecycle.isCommissioned) throw new MatterError('node is not commissioned');
+    if (!peer?.lifecycle.isCommissioned) {
+      throw new MatterError('node is not commissioned in this store. Pair it or import the saved Matter data');
+    }
 
     const deadline = AbortSignal.timeout(this.config.operationTimeoutMs);
     const abort = signal ? AbortSignal.any([signal, deadline]) : deadline;
