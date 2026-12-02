@@ -1,82 +1,141 @@
 # deye-ecoflow-plug-orchestrator
 
-A single Node.js 24 process checks the inverter's grid-input voltage through Deye Cloud at startup and every five minutes by default. It turns configured EcoFlow Smart Plugs on when the grid is available and off when it is absent. The controller reads each relay over Matter and sends a command only when its state differs from the target. Missing, stale, or inconclusive telemetry leaves the plugs untouched. An unreachable plug is retried on the next poll.
+Turns EcoFlow Smart Plugs **on when the grid is up** and **off during an outage**, based on the grid voltage your Deye inverter reports to Deye Cloud.
 
-The embedded matter.js controller handles commissioning and relay control over the LAN. The runtime fits in a single container with one direct Matter dependency. [matter.js](https://github.com/matter-js/matter.js/tree/v0.18.1)
+## How it works
 
-## Deye Cloud setup
+Every 5 minutes (configurable) the service:
 
-1. Create an application in the DeyeCloud Developer Portal. If `.env` does not exist yet, copy `.env.example` to `.env` and run `chmod 600 .env`. Enter the regional REST origin, developer App ID and App Secret, and the email and password of the Deye account with access to the inverter. [DeyeCloud Developer Portal](https://developer.deyecloud.com/api)
-2. Use the inverter's serial number for `DEYE_DEVICE_SN`. If needed, use the portal's station list and station device list to find it. In the API docs, call `POST /v1.0/device/latest` with `{"deviceList":["YOUR_INVERTER_SERIAL"],"deviceType":"INVERTER"}` and find the grid **input** voltage reading in `deviceDataList[].dataList`. Copy its exact `key` to `DEYE_GRID_VOLTAGE_KEYS`. For a three-phase supply, list the corresponding readings for all monitored phases. The measure-points endpoint can help identify candidate keys for the inverter. [Deye REST schema](https://eu1-developer.deyecloud.com/v2/api-docs)
-3. Verify the selected keys and thresholds against your inverter's readings with the grid present and absent. The sample `180` V and `20` V thresholds are starting values for a 230 V grid. Every configured voltage must be at or above the ON threshold for `GRID_ON`, or at or below the OFF threshold for `GRID_OFF`. Mixed phases, intermediate voltages, missing or duplicate readings, non-volt units, and stale or future timestamps yield `UNKNOWN`.
+1. Reads the latest grid-input voltage from Deye Cloud.
+2. Decides the grid state:
+   - **GRID_ON**: every configured voltage is at or above `GRID_ON_MIN_VOLTS`.
+   - **GRID_OFF**: every configured voltage is at or below `GRID_OFF_MAX_VOLTS`.
+   - **UNKNOWN**: anything else (in-between or mixed-phase voltages, missing, duplicate or stale readings, the inverter offline, request errors). The plugs are left alone.
+3. Reads each plug's relay over Matter on your LAN and sends a command only if it needs to change. A plug that can't be reached is retried on the next poll.
 
-The client hashes the account password with SHA-256, obtains a bearer token, and renews it automatically. Deye Cloud is the only required cloud service for the running orchestrator. [Deye authentication sample](https://github.com/DeyeCloudDevelopers/deye-openapi-client-sample-code/blob/master/clientcode/account/obtain_token.py)
+It's a single Node.js 24 process with one dependency, [matter.js](https://github.com/matter-js/matter.js/tree/v0.18.1). Deye Cloud is the only cloud service it uses.
 
-## Docker deployment
+## Quick start (Docker Desktop on a Mac)
 
-On a Mac mini with Docker Desktop, use the standard Docker bridge and configure each paired plug's IPv4 address and Matter UDP port. Reserve the addresses in your router so they stay stable. Allow Docker Desktop access in **System Settings → Privacy & Security → Local Network** so the container can reach them. [Docker Desktop networking permissions](https://docs.docker.com/desktop/setup/install/mac-permission-requirements/)
+1. Copy `.env.example` to `.env`, run `chmod 600 .env`, and fill it in (see [Deye setup](#deye-setup) and [Configuration](#configuration)).
+2. Pair the plugs ([Pair EcoFlow plugs](#pair-ecoflow-plugs)), or copy an existing `matter-data/` folder into the project.
+3. In `.env`, set `DOCKER_NETWORK_MODE=bridge` and list each plug's address. Reserve those addresses in your router:
+   ```dotenv
+   MATTER_NODE_IPV4_ADDRESSES=1=192.168.1.40:5540,2=192.168.1.41:5540
+   ```
+4. Allow Docker Desktop under **System Settings → Privacy & Security → Local Network**.
+5. Start it and watch the logs:
+   ```sh
+   docker compose up -d --build
+   docker compose logs -f orchestrator
+   ```
 
-```dotenv
-DOCKER_NETWORK_MODE=bridge
-MATTER_NODE_IPV4_ADDRESSES=1=192.168.1.40:5540,2=192.168.1.41:5540
-```
+On first start the container copies `matter-data/controller` into its Docker volume. Look for `Imported saved Matter controller data`.
 
-Replace these example addresses with your plugs' addresses. For already paired plugs, copy `matter-data/` into the project directory before starting Compose. For initial commissioning on a Mac, run the controller natively on the plug LAN so it can discover the pairing window. On Linux, `DOCKER_NETWORK_MODE=host` gives the container LAN access for mDNS discovery and commissioning. [Docker host networking limitations](https://docs.docker.com/engine/network/drivers/host/#limitations)
+| Task | Command |
+| --- | --- |
+| Apply code changes | `docker compose up -d --build` |
+| Apply `.env` changes | `docker compose up -d --force-recreate` |
+| Stop | `docker compose down`. Never use `down -v`: it deletes the volume with the Matter credentials. |
+| Check health | `docker compose ps` |
 
-For native macOS commissioning, install dependencies with `npm ci` on Node.js 24 and run `MATTER_STORAGE_PATH="$PWD/matter-data" npm start` from the project directory. The local `matter-data/` directory is Git-ignored. To commission an additional plug after migrating to Docker Desktop, stop the Docker controller first and reuse the same Matter data on the Mac.
+On Linux you can use `DOCKER_NETWORK_MODE=host` instead. That gives the container mDNS discovery, so you can pair plugs from inside it.
 
-## Move an existing controller to another host
+For an always-on Mac, turn on **Prevent automatic sleeping** and **Start up automatically after a power failure** (System Settings → Energy). Also set Docker Desktop to start when you sign in.
 
-Stop the source controller before copying its data. Transfer the project files, private `.env`, and the complete `matter-data/` directory to the destination over a trusted connection. The file-based matter.js driver stores each record in its own file. The directory includes fabric credentials, peer identities, and cached endpoint data. Copy it as one unit so the destination can reuse the existing Matter fabric.
+## Deye setup
 
-On the new host, run Compose from the project directory that contains `.env` and `matter-data/controller/`. Keep `MATTER_STORAGE_PATH=/data/matter`, retain the paired IDs in `MATTER_NODE_IDS`, and leave `MATTER_PAIRING` empty. Start the service with:
+1. Create an app in the [DeyeCloud Developer Portal](https://developer.deyecloud.com/api). Put the regional API origin, App ID, App Secret, and your Deye account email and password in `.env`.
+2. Set `DEYE_DEVICE_SN` to the inverter's serial number.
+3. Find the grid voltage keys. In the [API docs](https://eu1-developer.deyecloud.com/v2/api-docs), call `POST /v1.0/device/latest` with:
+   ```json
+   {"deviceList":["YOUR_INVERTER_SERIAL"],"deviceType":"INVERTER"}
+   ```
+   Copy the exact `key` of the grid **input** voltage from `deviceDataList[].dataList` into `DEYE_GRID_VOLTAGE_KEYS`. For three-phase, list every monitored phase.
+4. Check the thresholds against real readings with the grid present and absent. The defaults (`180` V on, `20` V off) suit a 230 V grid.
+
+## Pair EcoFlow plugs
+
+Pairing needs the controller on the same LAN as the plugs. On a Mac, run it natively. Docker Desktop can't discover plugs that are waiting to be paired.
+
+1. Add each plug to Wi-Fi in the EcoFlow app first. Existing app and Matter registrations are kept.
+2. Pick a stable decimal ID per plug (e.g. `1,2`) and put them in `MATTER_NODE_IDS`.
+3. Open the pairing window for **one** plug:
+   - New plug: hold the button about 3 s until the LED flashes blue, then use the code on its Matter label.
+   - Already paired elsewhere: get a sharing code from that controller. In Apple Home: **Accessory Settings → Turn On Pairing Mode → Copy Code**.
+4. Set `MATTER_PAIRING=<node-id>:<manual-code>` (or `<node-id>:MT:<QR-payload>`) and run:
+   ```sh
+   npm ci
+   MATTER_STORAGE_PATH="$PWD/matter-data" npm start
+   ```
+   Wait for `Matter node … commissioned`.
+5. Clear `MATTER_PAIRING` and repeat for the next plug.
+
+Run only **one** controller per Matter store at a time. Stop the Docker container before running natively, and the other way round.
+
+## Matter data and moving hosts
+
+`matter-data/` holds the fabric credentials and plug identities. Keep it private, never commit it, and copy it only as a whole folder while the controller is stopped.
+
+Docker uses two copies:
+
+- The **named volume** (`/data` in the container) is the live store.
+- Your local **`./matter-data/`** is mounted read-only as a backup. It's imported only when the volume is empty.
+
+To move the controller to another host, stop it, copy the project, `.env`, and `matter-data/`, then run `docker compose up -d --build`. Keep `MATTER_STORAGE_PATH=/data/matter` and leave `MATTER_PAIRING` empty.
+
+If the container started without the backup and logs `node is not commissioned`, check that `matter-data/controller/` exists. Then set `MATTER_STORAGE_PATH=/data/matter-restored` and rebuild. That imports into a fresh path and keeps the old store.
+
+After pairing a plug from inside Docker, back up the volume. The archive contains the credentials, so keep it as private as `matter-data/`:
 
 ```sh
-docker compose up -d --build
-docker compose logs -f orchestrator
+docker run --rm -v deye-ecoflow-plug-orchestrator_matter-data:/data -v "$PWD":/out \
+  node:24-bookworm-slim tar czf /out/matter-volume-backup.tgz -C /data matter
 ```
-
-Compose mounts the local `matter-data/` directory read-only as the backup. On startup, the service copies its controller data into the named Docker volume if the active store is empty. Look for `Imported saved Matter controller data` on the first startup of a migrated controller. Subsequent starts use the active store in the volume.
-
-If Compose already started without the backup and reports `node is not commissioned`, confirm the project has `matter-data/controller/`. For that unpaired installation, set `MATTER_STORAGE_PATH=/data/matter-restored` in `.env` and run `docker compose up -d --build` again. This imports into a fresh path in the same volume and keeps the previous store available. A working installation should keep its current storage path.
-
-Keep the original directory as a private backup. Run one copy of the controller fabric at a time, and use `docker compose down` to preserve the volume when stopping the deployment. On the Mac mini, the container restart policy takes effect once Docker Desktop is running.
-
-## Commission EcoFlow Smart Plugs
-
-Use a Matter-certified EcoFlow Smart Plug on the same LAN. The app pairs with plugs that are already on Wi-Fi. Add them to Wi-Fi through the EcoFlow app first and keep their existing registrations. [EcoFlow user manual](https://websiteoss.ecoflow.com/cms/upload/2023/5/31/EcoFlow%20Smart%20Plug%20User%20Manual%20V1.0%20%28EN%29_1685526000132.pdf) · [CSA certification](https://csa-iot.org/csa_product/ecoflow-smart-plug-3/)
-
-1. Choose a stable decimal node ID for each plug, such as `1,2`, and enter those IDs in `MATTER_NODE_IDS`.
-2. Open the commissioning window for **one** plug. For its first Matter fabric, press the plug button for about three seconds until the LED flashes blue and use the setup code from its Matter label. For a plug already paired to another controller, use a fresh sharing code from that controller. In Apple Home, open the plug's **Accessory Settings**, tap **Turn On Pairing Mode**, then **Copy Code**. The orchestrator adds its own Matter fabric and preserves the existing registrations. [Matter sharing steps](https://www.tp-link.com/us/support/faq/3564/)
-3. Set `MATTER_PAIRING` to `<node-id>:<manual-code>` or `<node-id>:MT:<QR-payload>`, then run the controller natively on macOS with `npm start`, or in Docker on Linux with `docker compose up -d`. Look for `Matter node … commissioned` in the logs. A configured node can switch as soon as valid grid telemetry is received.
-4. Clear `MATTER_PAIRING` after success and restart the controller. In Docker, use `docker compose up -d --force-recreate` to apply `.env` changes. The `matter-data` volume holds the fabric and peer credentials across recreations. Preserve this volume and use a single orchestrator instance per volume.
-
-## Configuration
-
-| Variables | Use |
-| --- | --- |
-| `DEYE_API_URL`, `DEYE_APP_ID`, `DEYE_APP_SECRET`, `DEYE_EMAIL`, `DEYE_PASSWORD`, `DEYE_DEVICE_SN` | Regional Deye REST origin, developer app, account, and inverter. Use single quotes in `.env` for passwords with literal `$` under Compose. |
-| `DEYE_GRID_VOLTAGE_KEYS`, `GRID_OFF_MAX_VOLTS`, `GRID_ON_MIN_VOLTS` | Exact comma-separated voltage keys and voltage thresholds. |
-| `TELEMETRY_MAX_AGE_SECONDS`, `POLL_INTERVAL_SECONDS`, `REQUEST_TIMEOUT_SECONDS` | Telemetry age limit, polling cadence, and timeout per Deye request. Example values are `600`, `300`, and `15`. |
-| `MATTER_NODE_IDS`, `MATTER_PAIRING` | Comma-separated node IDs and one optional startup commissioning entry. |
-| `DOCKER_NETWORK_MODE`, `MATTER_NODE_IPV4_ADDRESSES` | Use `bridge` with a comma-separated list of `node-id=IPv4:port` entries on Docker Desktop. Use `host` for native Linux LAN discovery. |
-| `MATTER_STORAGE_PATH` | Private storage directory. Keep it under `/data` in Docker. |
-| `MATTER_COMMISSIONING_TIMEOUT_SECONDS`, `MATTER_OPERATION_TIMEOUT_SECONDS` | Commissioning discovery timeout and total deadline for each live plug read and command. |
-| `MATTER_MDNS_NETWORK_INTERFACE` | Optional interface name inside the guest for mDNS on a multi-interface host. |
-| `LOG_LEVEL` | `INFO`, `WARN`, or `ERROR`. |
 
 ## Health check
 
-The container keeps running regardless of telemetry or plug problems, but Docker marks it `unhealthy` in two cases:
+The service never stops on its own. Docker marks it **unhealthy** only when one of these happens for 3 polls in a row:
 
-- Deye rejects the login (for example after a password or app secret change) for 3 polls in a row.
-- A configured plug stops answering over Matter (for example after its IP address changed) for 3 polls in a row. A plug that answers with an error is not counted.
+- Deye rejects the login (e.g. the password or app secret changed).
+- A plug doesn't answer over Matter (e.g. its IP address changed). A plug that answers with an error doesn't count.
 
-Plugs are only checked when the grid state is known, so a long `UNKNOWN` period neither raises nor clears a plug problem. The service logs one `Unhealthy: …` warning when a problem starts and one `Recovered: …` message when it clears, and the status returns to `healthy` on its own. Check it with `docker compose ps` or `docker inspect --format '{{json .State.Health}}' <container>`. Docker does not restart an unhealthy container, so the service keeps retrying every poll.
+Plugs are checked only when the grid state is known. The log shows one `Unhealthy: …` line when a problem starts and one `Recovered: …` line when it clears. The status returns to healthy by itself.
 
-## Limits and tests
+## Configuration
 
-- Outage response depends on the logger uploading valid voltage telemetry and on the Mac, router, and plugs staying reachable. If the Deye logger or internet goes offline during an outage, the controller reports `UNKNOWN` until it has fresh telemetry.
-- Commissioning requires an IP-accessible pairing window. A plug that only advertises over Bluetooth at that stage must first join Wi-Fi through the EcoFlow app. Local commissioning uses Matter's setup code and cryptographic checks without querying the public attestation ledger, so the controller does not perform the ledger-backed trust-chain and revocation checks.
-- Run `npm test` for the configuration, mocked Deye REST, orchestration, health, and mocked Matter plug tests.
-- The live checks covered Deye telemetry, switching two physical plugs with simulated grid states, and reading both plugs from Docker Desktop over IPv4 using the imported controller data.
+Set these in `.env` (see `.env.example`). The container also runs with `TZ=Europe/Kyiv`, so log timestamps are local time.
+
+| Variable | Purpose |
+| --- | --- |
+| `DEYE_API_URL` | Regional Deye API origin (HTTPS). |
+| `DEYE_APP_ID`, `DEYE_APP_SECRET` | Developer app credentials. |
+| `DEYE_EMAIL`, `DEYE_PASSWORD` | Deye account. In `.env`, single-quote passwords that contain `$`. |
+| `DEYE_DEVICE_SN` | Inverter serial number. |
+| `DEYE_GRID_VOLTAGE_KEYS` | Comma-separated grid voltage keys. |
+| `GRID_ON_MIN_VOLTS`, `GRID_OFF_MAX_VOLTS` | Voltage thresholds (e.g. `180`, `20`). |
+| `POLL_INTERVAL_SECONDS` | Polling interval (e.g. `300`). |
+| `TELEMETRY_MAX_AGE_SECONDS` | Readings older than this are `UNKNOWN` (e.g. `600`). |
+| `REQUEST_TIMEOUT_SECONDS` | Timeout per Deye request (e.g. `15`). |
+| `MATTER_NODE_IDS` | Comma-separated plug node IDs. |
+| `MATTER_PAIRING` | Optional, one plug to pair at startup: `id:code`. |
+| `MATTER_NODE_IPV4_ADDRESSES` | Plug addresses for Docker Desktop: `id=IPv4:port,...`. |
+| `DOCKER_NETWORK_MODE` | `bridge` on Docker Desktop, `host` on Linux. |
+| `MATTER_STORAGE_PATH` | Absolute path to the Matter store (`/data/matter` in Docker). |
+| `MATTER_COMMISSIONING_TIMEOUT_SECONDS` | Pairing discovery timeout. |
+| `MATTER_OPERATION_TIMEOUT_SECONDS` | Deadline for each plug read and command. |
+| `MATTER_MDNS_NETWORK_INTERFACE` | Optional network interface for mDNS on multi-interface hosts. |
+| `LOG_LEVEL` | `INFO`, `WARN`, or `ERROR`. |
+
+## Limits
+
+- Outage detection needs the Deye logger, internet, router, Mac and plugs to stay powered. If the logger or internet goes down during an outage, the state is `UNKNOWN` and the plugs stay as they are.
+- Pairing needs a plug that is already on Wi-Fi (Bluetooth-only pairing isn't supported). The controller checks the setup code and the device's cryptographic credentials. It doesn't query the public certification ledger, so revoked devices aren't detected.
+
+## Development
+
+```sh
+npm ci
+npm test       # config, Deye client, orchestration, health, and Matter tests (no network)
+npm run lint
+```
