@@ -4,6 +4,7 @@ import { DeyeClient } from './deye.ts';
 import { Health } from './health.ts';
 import { importMatterBackup } from './matter-storage.ts';
 import { type Logger, runCycle } from './orchestrator.ts';
+import { TelegramNotifier } from './telegram.ts';
 
 // Consecutive failed checks (one per poll) before the container reports unhealthy.
 const UNHEALTHY_THRESHOLD = 3;
@@ -49,6 +50,7 @@ async function main() {
   const health = new Health({ log, threshold: UNHEALTHY_THRESHOLD });
   await health.reset();
   const deye = new DeyeClient(config.deye);
+  const notifier = config.telegram && new TelegramNotifier(config.telegram);
   const { MatterController, MatterError } = await import('./matter.ts');
   const matter = await MatterController.open(config.matter);
   try {
@@ -65,7 +67,7 @@ async function main() {
 
     while (!signal.aborted) {
       const started = performance.now();
-      await health.record(await runCycle({ deye, matter, nodeIds, log, signal }));
+      await health.record(await runCycle({ deye, matter, notifier, nodeIds, log, signal }));
       if (!signal.aborted) {
         await wait(Math.max(0, config.pollIntervalMs - (performance.now() - started)), undefined, { signal });
       }

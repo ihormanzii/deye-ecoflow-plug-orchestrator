@@ -72,3 +72,38 @@ test('reports health checks only for what the cycle exercised', async () => {
     [deyeAuth, true], ['Matter node 1 unreachable', true], ['Matter node 3 unreachable', false],
   ]));
 });
+
+test('notifies once per cycle with the plugs that switched, and survives notifier failures', async () => {
+  const sent: string[] = [];
+  let failNotifier = false;
+  const notifier = {
+    send: async (text: string) => {
+      if (failNotifier) throw Object.assign(new Error('request returned HTTP 403'), { name: 'TelegramError' });
+      sent.push(text);
+    },
+  };
+  let state: GridStatus = { state: GRID_OFF };
+  let relays = new Map([[1n, true], [2n, true], [3n, false]]);
+  const { cycle, messages } = setup(async () => state, async (id, desired) => {
+    if (relays.get(id) === desired) return false;
+    relays.set(id, desired);
+    return true;
+  });
+  cycle.notifier = notifier;
+
+  await runCycle(cycle);
+  await runCycle(cycle);
+  assert.deepEqual(sent, ['🔴 Grid OFF:\n - Matter node 1 🔴\n - Matter node 2 🔴']);
+
+  state = { state: GRID_ON };
+  failNotifier = true;
+  const checks = await runCycle(cycle);
+  assert.deepEqual([...relays.values()], [true, true, true]);
+  assert.equal(checks.get('Matter node 1 unreachable'), true);
+  assert.ok(messages.includes('Telegram notification failed (request returned HTTP 403)'));
+
+  failNotifier = false;
+  relays = new Map([[1n, false], [2n, true], [3n, true]]);
+  await runCycle(cycle);
+  assert.deepEqual(sent.slice(1), ['🟢 Grid ON:\n - Matter node 1 🟢']);
+});

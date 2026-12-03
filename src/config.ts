@@ -45,9 +45,16 @@ export interface MatterConfig {
   mdnsInterface: string | undefined;
 }
 
+export interface TelegramConfig {
+  token: string;
+  chatId: string;
+  timeoutMs: number;
+}
+
 export interface Config {
   deye: DeyeConfig;
   matter: MatterConfig;
+  telegram: TelegramConfig | undefined;
   pollIntervalMs: number;
   logLevel: LogLevel;
 }
@@ -130,6 +137,19 @@ export function readConfig(env: Record<string, string | undefined>): Config {
   if (!isAbsolute(storagePath)) throw new ConfigError('MATTER_STORAGE_PATH must be an absolute path');
   const backupPath = env.MATTER_BACKUP_PATH?.trim();
   if (backupPath && !isAbsolute(backupPath)) throw new ConfigError('MATTER_BACKUP_PATH must be an absolute path');
+  let telegram: TelegramConfig | undefined;
+  const telegramToken = env.TELEGRAM_BOT_TOKEN?.trim();
+  const telegramChat = env.TELEGRAM_CHAT_ID?.trim();
+  if (telegramToken || telegramChat) {
+    if (!telegramToken || !/^\d+:[\w-]{30,}$/.test(telegramToken)) {
+      throw new ConfigError('TELEGRAM_BOT_TOKEN must be a bot token from @BotFather when TELEGRAM_CHAT_ID is set');
+    }
+    if (!telegramChat || !/^(?:-?\d+|@[A-Za-z]\w{3,})$/.test(telegramChat)) {
+      throw new ConfigError('TELEGRAM_CHAT_ID must be a numeric chat ID or an @channel username when TELEGRAM_BOT_TOKEN is set');
+    }
+    telegram = { token: telegramToken, chatId: telegramChat, timeoutMs: seconds('REQUEST_TIMEOUT_SECONDS') * 1000 };
+  }
+
   const logLevel = required('LOG_LEVEL').trim().toUpperCase();
   if (!isLogLevel(logLevel)) throw new ConfigError('LOG_LEVEL must be INFO, WARN, or ERROR');
 
@@ -154,6 +174,7 @@ export function readConfig(env: Record<string, string | undefined>): Config {
       operationTimeoutMs: seconds('MATTER_OPERATION_TIMEOUT_SECONDS') * 1000,
       mdnsInterface: env.MATTER_MDNS_NETWORK_INTERFACE?.trim(),
     },
+    telegram,
     pollIntervalMs: seconds('POLL_INTERVAL_SECONDS') * 1000,
     logLevel,
   };

@@ -12,8 +12,9 @@ Every 5 minutes (configurable) the service:
    - **GRID_OFF**: every configured voltage is at or below `GRID_OFF_MAX_VOLTS`.
    - **UNKNOWN**: anything else (in-between or mixed-phase voltages, missing, duplicate or stale readings, the inverter offline, request errors). The plugs are left alone.
 3. Reads each plug's relay over Matter on your LAN and sends a command only if it needs to change. A plug that can't be reached is retried on the next poll.
+4. Optionally posts one Telegram message listing the plugs that switched in that poll.
 
-It's a single Node.js 24 process written in TypeScript (Node runs it directly, no build step) with one dependency, [matter.js](https://github.com/matter-js/matter.js/tree/v0.18.1). Deye Cloud is the only cloud service it uses.
+It's a single Node.js 24 process written in TypeScript (Node runs it directly, no build step) with one dependency, [matter.js](https://github.com/matter-js/matter.js/tree/v0.18.1). Deye Cloud is the only required cloud service; Telegram is optional.
 
 ## Quick start (Docker Desktop on a Mac)
 
@@ -102,6 +103,27 @@ The service never stops on its own. Docker marks it **unhealthy** only when one 
 
 Plugs are checked only when the grid state is known. The log shows one `Unhealthy: …` line when a problem starts and one `Recovered: …` line when it clears. The status returns to healthy by itself.
 
+## Telegram notifications
+
+The service can post to a Telegram channel whenever it switches plugs:
+
+```text
+🔴 Grid OFF:
+ - Matter node 1 🔴
+ - Matter node 2 🔴
+```
+
+Each poll sends at most one message, listing only the plugs that switched in that poll; polls where nothing changes stay silent. Plugs normally switch together, so an outage gives one 🔴 message and its end one 🟢 message. A plug that switches in a later poll (for example after it was unreachable, or after someone toggled it by hand) gets its own message. Messages are sent after switching, so a Telegram outage never delays plug control. A failed message is logged as a warning and not retried.
+
+1. In Telegram, message [@BotFather](https://t.me/BotFather), send `/newbot`, and copy the bot token.
+2. Create a channel and add the bot as an **administrator** with permission to post messages.
+3. Find the chat ID:
+   - Public channel: its username, e.g. `@my_plug_alerts`.
+   - Private channel: post any message in the channel, then open `https://api.telegram.org/bot<TOKEN>/getUpdates` in a browser and copy `"chat":{"id":-100…}` from the `channel_post`.
+4. Set `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` in `.env`, then run `docker compose up -d --force-recreate`.
+
+Keep the bot token private, like the other secrets in `.env`.
+
 ## Configuration
 
 Set these in `.env` (see `.env.example`). The container also runs with `TZ=Europe/Kyiv`, so log timestamps are local time.
@@ -116,7 +138,7 @@ Set these in `.env` (see `.env.example`). The container also runs with `TZ=Europ
 | `GRID_ON_MIN_VOLTS`, `GRID_OFF_MAX_VOLTS` | Voltage thresholds (e.g. `180`, `20`). |
 | `POLL_INTERVAL_SECONDS` | Polling interval (e.g. `300`). |
 | `TELEMETRY_MAX_AGE_SECONDS` | Readings older than this are `UNKNOWN` (e.g. `600`). |
-| `REQUEST_TIMEOUT_SECONDS` | Timeout per Deye request (e.g. `15`). |
+| `REQUEST_TIMEOUT_SECONDS` | Timeout per Deye or Telegram request (e.g. `15`). |
 | `MATTER_NODE_IDS` | Comma-separated plug node IDs. |
 | `MATTER_PAIRING` | Optional, one plug to pair at startup: `id:code`. |
 | `MATTER_NODE_IPV4_ADDRESSES` | Plug addresses for Docker Desktop: `id=IPv4:port,...`. |
@@ -125,6 +147,7 @@ Set these in `.env` (see `.env.example`). The container also runs with `TZ=Europ
 | `MATTER_COMMISSIONING_TIMEOUT_SECONDS` | Pairing discovery timeout. |
 | `MATTER_OPERATION_TIMEOUT_SECONDS` | Deadline for each plug read and command. |
 | `MATTER_MDNS_NETWORK_INTERFACE` | Optional network interface for mDNS on multi-interface hosts. |
+| `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | Optional Telegram notifications when plugs switch. Set both or neither. |
 | `LOG_LEVEL` | `INFO`, `WARN`, or `ERROR`. |
 
 ## Limits
@@ -137,6 +160,6 @@ Set these in `.env` (see `.env.example`). The container also runs with `TZ=Europ
 ```sh
 npm ci
 npm run typecheck  # tsc, strict
-npm test           # config, Deye, orchestration, health, and Matter tests (no network)
+npm test           # config, Deye, Telegram, orchestration, health, and Matter tests (no network)
 npm run lint
 ```

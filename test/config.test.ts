@@ -26,3 +26,17 @@ test('rejects invalid addresses, ports, duplicate IDs, and unknown IDs', () => {
     assert.throws(() => readConfig({ ...env, MATTER_NODE_IPV4_ADDRESSES: value }), ConfigError);
   }
 });
+
+test('Telegram notifications are optional but need both a bot token and a chat ID', () => {
+  assert.equal(readConfig(env).telegram, undefined);
+  const token = '123456:ABCdefGhIJKlmNoPQRsTUVwxyZ-0123456789';
+  for (const chatId of ['@plug_alerts', '-1001234567890']) {
+    assert.deepEqual(readConfig({ ...env, TELEGRAM_BOT_TOKEN: token, TELEGRAM_CHAT_ID: chatId }).telegram,
+      { token, chatId, timeoutMs: 15_000 });
+  }
+  for (const partial of [{ TELEGRAM_BOT_TOKEN: token }, { TELEGRAM_CHAT_ID: '@plug_alerts' },
+    { TELEGRAM_BOT_TOKEN: 'not-a-token', TELEGRAM_CHAT_ID: '@plug_alerts' },
+    { TELEGRAM_BOT_TOKEN: token, TELEGRAM_CHAT_ID: 'plug alerts' }]) {
+    assert.throws(() => readConfig({ ...env, ...partial }), ConfigError);
+  }
+});

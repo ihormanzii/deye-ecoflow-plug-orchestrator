@@ -6,10 +6,11 @@ export interface Logger {
   warn(message: string): void;
 }
 
-/** The parts of the Deye client and Matter controller a cycle uses, so tests can pass fakes. */
+/** The parts of the Deye client, Matter controller and notifier a cycle uses, so tests can pass fakes. */
 export interface Cycle {
   deye: { getGridStatus(signal?: AbortSignal): Promise<GridStatus> };
   matter: { syncPlug(id: bigint, desired: boolean, signal?: AbortSignal): Promise<boolean> };
+  notifier?: { send(text: string, signal?: AbortSignal): Promise<void> } | undefined;
   nodeIds: bigint[];
   log: Logger;
   signal?: AbortSignal;
@@ -20,7 +21,7 @@ const plugCheck = (id: bigint) => `Matter node ${id} unreachable`;
 
 // Returns the health checks this cycle could evaluate, as a map of check name to whether it passed.
 // A check that was not exercised (for example plugs while the grid is UNKNOWN) is left out.
-export async function runCycle({ deye, matter, nodeIds, log, signal }: Cycle): Promise<HealthChecks> {
+export async function runCycle({ deye, matter, notifier, nodeIds, log, signal }: Cycle): Promise<HealthChecks> {
   const checks: HealthChecks = new Map();
   let grid: GridStatus;
   try {
@@ -40,9 +41,13 @@ export async function runCycle({ deye, matter, nodeIds, log, signal }: Cycle): P
 
   log.info(grid.state);
   const desired = grid.state === GRID_ON;
+  const switched: bigint[] = [];
   await Promise.all(nodeIds.map(async id => {
     try {
-      if (await matter.syncPlug(id, desired, signal)) log.info(`Matter node ${id} switched ${desired ? 'ON' : 'OFF'}`);
+      if (await matter.syncPlug(id, desired, signal)) {
+        log.info(`Matter node ${id} switched ${desired ? 'ON' : 'OFF'}`);
+        switched.push(id);
+      }
       checks.set(plugCheck(id), true);
     } catch (error) {
       if (signal?.aborted) return;
@@ -54,5 +59,21 @@ export async function runCycle({ deye, matter, nodeIds, log, signal }: Cycle): P
       log.warn(`Matter node ${id} operation failed (${isMatterError ? message : name ?? 'Error'})`);
     }
   }));
+
+  // Notify only after switching, so a slow or failing notifier never delays or blocks plug control.
+  if (notifier && switched.length && !signal?.aborted) {
+    const icon = desired ? '🟢' : '🔴';
+    const plugs = nodeIds.filter(id => switched.includes(id))
+      .map(id => ` - Matter node ${id} ${icon}`);
+    const text = [`${icon} Grid ${desired ? 'ON' : 'OFF'}:`, ...plugs].join('\n');
+    try {
+      await notifier.send(text, signal);
+    } catch (error) {
+      if (!signal?.aborted) {
+        const reason = error instanceof Error && error.name === 'TelegramError' ? error.message : 'Error';
+        log.warn(`Telegram notification failed (${reason})`);
+      }
+    }
+  }
   return checks;
 }
