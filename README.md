@@ -15,11 +15,7 @@ It's one Node.js 24 process in TypeScript (run directly, no build step) with one
 
 ## Setup (Docker Desktop on a Mac)
 
-1. Create your local configuration from the example:
-   ```sh
-   cp -n .env.example .env
-   chmod 600 .env
-   ```
+1. `.env` lists every setting and is committed with the private values (🔒) empty. Run `chmod 600 .env`. The repository is public, so never commit `.env` once it holds your values.
 2. Fill in the private values in `.env`: Deye ([Deye setup](#deye-setup)), plug addresses and names, and optionally Telegram ([Telegram](#telegram)). Reserve the plugs' IP addresses in your router.
 3. Pair the plugs ([Pair plugs](#pair-plugs)), or copy an existing `matter-data/` folder into the project.
 4. Allow Docker Desktop under **System Settings → Privacy & Security → Local Network**.
@@ -97,7 +93,7 @@ The service never stops by itself. Docker marks it **unhealthy** only after 3 po
 
 ## Configuration
 
-Fill in private values (🔒) in your local `.env`, which Git ignores. The `.env.example` file lists the available settings and shared defaults. Log timestamps use `TZ=Europe/Kyiv` (set in `docker-compose.yml`).
+`.env` lists every setting and is committed with the private values (🔒) empty. Fill them in only in your local copy and never commit them. Log timestamps use `TZ=Europe/Kyiv` (set in `docker-compose.yml`).
 
 | Variable | Purpose |
 | --- | --- |
