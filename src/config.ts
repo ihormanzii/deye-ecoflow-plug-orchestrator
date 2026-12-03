@@ -36,6 +36,7 @@ export interface MatterPairing {
 
 export interface MatterConfig {
   nodeIds: bigint[];
+  nodeNames: Map<bigint, string>;
   ipv4Addresses: Map<bigint, NetworkAddress>;
   pairing: MatterPairing | undefined;
   storagePath: string;
@@ -124,6 +125,19 @@ export function readConfig(env: Record<string, string | undefined>): Config {
     }
   }
 
+  const nodeNames = new Map<bigint, string>();
+  if (env.MATTER_NODE_NAMES?.trim()) {
+    for (const entry of list('MATTER_NODE_NAMES')) {
+      const separator = entry.indexOf('=');
+      const id = nodeId(separator > 0 ? entry.slice(0, separator).trim() : undefined, 'MATTER_NODE_NAMES');
+      const name = entry.slice(separator + 1).trim();
+      if (!name || name.length > 64 || !nodeIds.includes(id) || nodeNames.has(id)) {
+        throw new ConfigError('MATTER_NODE_NAMES requires node-id=name entries (up to 64 characters) for unique configured node IDs');
+      }
+      nodeNames.set(id, name);
+    }
+  }
+
   let pairing: MatterPairing | undefined;
   if (env.MATTER_PAIRING?.trim()) {
     const match = /^([^:]+):((?:\d{11}|\d{21})|MT:[0-9A-Z.-]+)$/.exec(env.MATTER_PAIRING.trim());
@@ -166,6 +180,7 @@ export function readConfig(env: Record<string, string | undefined>): Config {
     },
     matter: {
       nodeIds,
+      nodeNames,
       ipv4Addresses,
       pairing,
       storagePath,

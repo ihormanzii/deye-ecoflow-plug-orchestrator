@@ -54,7 +54,7 @@ async function main() {
   const { MatterController, MatterError } = await import('./matter.ts');
   const matter = await MatterController.open(config.matter);
   try {
-    const { pairing, nodeIds } = config.matter;
+    const { pairing, nodeIds, nodeNames } = config.matter;
     if (pairing && !signal.aborted) {
       try {
         log.info(`Matter node ${pairing.id} ${await matter.commission(pairing, signal) ? 'commissioned' : 'already commissioned'}`);
@@ -67,7 +67,7 @@ async function main() {
 
     while (!signal.aborted) {
       const started = performance.now();
-      await health.record(await runCycle({ deye, matter, notifier, nodeIds, log, signal }));
+      await health.record(await runCycle({ deye, matter, notifier, nodeIds, nodeNames, log, signal }));
       if (!signal.aborted) {
         await wait(Math.max(0, config.pollIntervalMs - (performance.now() - started)), undefined, { signal });
       }

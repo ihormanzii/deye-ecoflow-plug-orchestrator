@@ -90,10 +90,11 @@ test('notifies once per cycle with the plugs that switched, and survives notifie
     return true;
   });
   cycle.notifier = notifier;
+  cycle.nodeNames = new Map([[1n, 'Main Bedroom Lodgia']]);
 
   await runCycle(cycle);
   await runCycle(cycle);
-  assert.deepEqual(sent, ['🔴 Grid OFF:\n - Matter node 1 🔴\n - Matter node 2 🔴']);
+  assert.deepEqual(sent, ['🔴 Grid OFF:\n - Main Bedroom Lodgia 🔴\n - Matter node 2 🔴']);
 
   state = { state: GRID_ON };
   failNotifier = true;
@@ -105,5 +106,5 @@ test('notifies once per cycle with the plugs that switched, and survives notifie
   failNotifier = false;
   relays = new Map([[1n, false], [2n, true], [3n, true]]);
   await runCycle(cycle);
-  assert.deepEqual(sent.slice(1), ['🟢 Grid ON:\n - Matter node 1 🟢']);
+  assert.deepEqual(sent.slice(1), ['🟢 Grid ON:\n - Main Bedroom Lodgia 🟢']);
 });

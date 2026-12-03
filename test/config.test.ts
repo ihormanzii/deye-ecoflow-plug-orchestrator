@@ -40,3 +40,12 @@ test('Telegram notifications are optional but need both a bot token and a chat I
     assert.throws(() => readConfig({ ...env, ...partial }), ConfigError);
   }
 });
+
+test('optional plug names must belong to configured node IDs', () => {
+  assert.equal(readConfig(env).matter.nodeNames.size, 0);
+  const config = readConfig({ ...env, MATTER_NODE_NAMES: '1=Main Bedroom Lodgia, 2 = Kitchen Lodgia' });
+  assert.deepEqual([...config.matter.nodeNames], [[1n, 'Main Bedroom Lodgia'], [2n, 'Kitchen Lodgia']]);
+  for (const value of ['1=', '=Kitchen', 'Kitchen', '3=Hall', '1=A,1=B', `1=${'x'.repeat(65)}`]) {
+    assert.throws(() => readConfig({ ...env, MATTER_NODE_NAMES: value }), ConfigError);
+  }
+});

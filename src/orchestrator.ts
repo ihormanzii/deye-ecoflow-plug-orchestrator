@@ -12,6 +12,8 @@ export interface Cycle {
   matter: { syncPlug(id: bigint, desired: boolean, signal?: AbortSignal): Promise<boolean> };
   notifier?: { send(text: string, signal?: AbortSignal): Promise<void> } | undefined;
   nodeIds: bigint[];
+  /** Friendly plug names for notifications; unnamed plugs appear as "Matter node <id>". */
+  nodeNames?: Map<bigint, string>;
   log: Logger;
   signal?: AbortSignal;
 }
@@ -21,7 +23,7 @@ const plugCheck = (id: bigint) => `Matter node ${id} unreachable`;
 
 // Returns the health checks this cycle could evaluate, as a map of check name to whether it passed.
 // A check that was not exercised (for example plugs while the grid is UNKNOWN) is left out.
-export async function runCycle({ deye, matter, notifier, nodeIds, log, signal }: Cycle): Promise<HealthChecks> {
+export async function runCycle({ deye, matter, notifier, nodeIds, nodeNames, log, signal }: Cycle): Promise<HealthChecks> {
   const checks: HealthChecks = new Map();
   let grid: GridStatus;
   try {
@@ -64,7 +66,7 @@ export async function runCycle({ deye, matter, notifier, nodeIds, log, signal }:
   if (notifier && switched.length && !signal?.aborted) {
     const icon = desired ? '🟢' : '🔴';
     const plugs = nodeIds.filter(id => switched.includes(id))
-      .map(id => ` - Matter node ${id} ${icon}`);
+      .map(id => ` - ${nodeNames?.get(id) ?? `Matter node ${id}`} ${icon}`);
     const text = [`${icon} Grid ${desired ? 'ON' : 'OFF'}:`, ...plugs].join('\n');
     try {
       await notifier.send(text, signal);

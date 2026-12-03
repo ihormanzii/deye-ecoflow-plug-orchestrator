@@ -109,9 +109,11 @@ The service can post to a Telegram channel whenever it switches plugs:
 
 ```text
 🔴 Grid OFF:
- - Matter node 1 🔴
- - Matter node 2 🔴
+ - Main Bedroom 🔴
+ - Kitchen 🔴
 ```
+
+Plugs are named with `MATTER_NODE_NAMES` (e.g. `1=Main Bedroom,2=Kitchen`). Unnamed plugs appear as `Matter node <id>`.
 
 Each poll sends at most one message, listing only the plugs that switched in that poll; polls where nothing changes stay silent. Plugs normally switch together, so an outage gives one 🔴 message and its end one 🟢 message. A plug that switches in a later poll (for example after it was unreachable, or after someone toggled it by hand) gets its own message. Messages are sent after switching, so a Telegram outage never delays plug control. A failed message is logged as a warning and not retried.
 
@@ -140,6 +142,7 @@ Set these in `.env` (see `.env.example`). The container also runs with `TZ=Europ
 | `TELEMETRY_MAX_AGE_SECONDS` | Readings older than this are `UNKNOWN` (e.g. `600`). |
 | `REQUEST_TIMEOUT_SECONDS` | Timeout per Deye or Telegram request (e.g. `15`). |
 | `MATTER_NODE_IDS` | Comma-separated plug node IDs. |
+| `MATTER_NODE_NAMES` | Optional plug names for Telegram: `id=name,...`. |
 | `MATTER_PAIRING` | Optional, one plug to pair at startup: `id:code`. |
 | `MATTER_NODE_IPV4_ADDRESSES` | Plug addresses for Docker Desktop: `id=IPv4:port,...`. |
 | `DOCKER_NETWORK_MODE` | `bridge` on Docker Desktop, `host` on Linux. |
