@@ -25,6 +25,12 @@ const plugCheck = (id: bigint) => `Matter node ${id} unreachable`;
 /** A plug's configured name, or "Matter node <id>" when it has none. */
 export const plugName = (id: bigint, nodeNames?: Map<bigint, string>) => nodeNames?.get(id) ?? `Matter node ${id}`;
 
+/** A plug for log lines: "Matter node <id>", followed by its configured name in brackets when it has one. */
+export function plugLabel(id: bigint, nodeNames?: Map<bigint, string>): string {
+  const name = nodeNames?.get(id);
+  return name ? `Matter node ${id} (${name})` : `Matter node ${id}`;
+}
+
 /** The notification text for the plugs that switched, e.g. "🔴 Grid OFF:\n - Kitchen 🔴". */
 export function switchMessage(desired: boolean, switched: bigint[], nodeNames = new Map<bigint, string>()): string {
   const icon = desired ? '🟢' : '🔴';
@@ -69,19 +75,19 @@ async function desiredPlugState({ deye, log, signal }: Cycle, checks: HealthChec
 }
 
 /** Syncs all plugs in parallel and returns the ones that switched, in configuration order. */
-async function syncPlugs({ matter, nodeIds, log, signal }: Cycle, desired: boolean,
+async function syncPlugs({ matter, nodeIds, nodeNames, log, signal }: Cycle, desired: boolean,
   checks: HealthChecks): Promise<bigint[]> {
   const switched = await Promise.all(nodeIds.map(async id => {
     try {
       const changed = await matter.syncPlug(id, desired, signal);
       checks.set(plugCheck(id), true);
-      if (changed) log.info(`Matter node ${id} switched ${desired ? 'ON' : 'OFF'}`);
+      if (changed) log.info(`${plugLabel(id, nodeNames)} switched ${desired ? 'ON' : 'OFF'}`);
       return changed;
     } catch (error) {
       if (!signal?.aborted) {
         // A MatterError means the plug answered with something unusable, unless it is marked unreachable.
         if (!(error instanceof MatterError) || error.unreachable) checks.set(plugCheck(id), false);
-        log.warn(`Matter node ${id} operation failed (${describeError(error)})`);
+        log.warn(`${plugLabel(id, nodeNames)} operation failed (${describeError(error)})`);
       }
       return false;
     }

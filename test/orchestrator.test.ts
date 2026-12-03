@@ -110,6 +110,19 @@ test('notifies once per cycle with the plugs that switched, and survives notifie
   assert.deepEqual(sent.slice(1), ['🟢 Grid ON:\n - Main Bedroom Lodgia 🟢']);
 });
 
+test('plug log lines add the configured name to the node ID', async () => {
+  const { cycle, messages } = setup(async () => ({ state: GRID_ON }), async id => {
+    if (id === 3n) throw new MatterError('no response within 15 s', { unreachable: true });
+    return true;
+  });
+  cycle.nodeNames = new Map([[1n, 'Main Bedroom Lodgia'], [3n, 'Kitchen Lodgia']]);
+  await runCycle(cycle);
+  assert.deepEqual(messages.sort(), [
+    'GRID_ON', 'Matter node 1 (Main Bedroom Lodgia) switched ON', 'Matter node 2 switched ON',
+    'Matter node 3 (Kitchen Lodgia) operation failed (no response within 15 s)',
+  ]);
+});
+
 test('the switch message lists plugs by name, falling back to the node ID', () => {
   const names = new Map([[1n, 'Main Bedroom']]);
   assert.equal(switchMessage(false, [1n, 2n], names), '🔴 Grid OFF:\n - Main Bedroom 🔴\n - Matter node 2 🔴');

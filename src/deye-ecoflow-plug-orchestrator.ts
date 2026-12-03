@@ -5,7 +5,7 @@ import { describeError } from './errors.ts';
 import { Health } from './health.ts';
 import { createLogger, timestamp } from './log.ts';
 import { importMatterBackup } from './matter-storage.ts';
-import { runCycle } from './orchestrator.ts';
+import { plugLabel, runCycle } from './orchestrator.ts';
 import { runStartupChecks } from './startup.ts';
 import { TelegramNotifier } from './telegram.ts';
 
@@ -39,10 +39,10 @@ async function main() {
     const { pairing, nodeIds, nodeNames } = config.matter;
     if (pairing && !signal.aborted) {
       try {
-        log.info(`Matter node ${pairing.id} ${await matter.commission(pairing, signal) ? 'commissioned' : 'already commissioned'}`);
+        log.info(`${plugLabel(pairing.id, nodeNames)} ${await matter.commission(pairing, signal) ? 'commissioned' : 'already commissioned'}`);
       } catch (error) {
         if (!signal.aborted) {
-          log.warn(`Matter node ${pairing.id} commissioning failed (${describeError(error)})`);
+          log.warn(`${plugLabel(pairing.id, nodeNames)} commissioning failed (${describeError(error)})`);
         }
       }
     }
