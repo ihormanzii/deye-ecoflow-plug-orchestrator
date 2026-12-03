@@ -1,14 +1,15 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { parseEnv } from 'node:util';
 import { ConfigError, readConfig } from '../src/config.ts';
 
+// A complete, self-contained configuration, so the tests never depend on a local .env.
 const env = {
-  ...parseEnv(readFileSync(new URL('../.env.example', import.meta.url), 'utf8')),
-  DEYE_APP_ID: 'app', DEYE_APP_SECRET: 'secret', DEYE_EMAIL: 'test@example.test',
-  DEYE_PASSWORD: 'password', DEYE_DEVICE_SN: 'inverter', DEYE_GRID_VOLTAGE_KEYS: 'grid-voltage',
-  MATTER_NODE_IDS: '1,2',
+  DEYE_API_URL: 'https://deye.example', DEYE_APP_ID: 'app', DEYE_APP_SECRET: 'secret',
+  DEYE_EMAIL: 'test@example.test', DEYE_PASSWORD: 'password', DEYE_DEVICE_SN: 'inverter',
+  DEYE_GRID_VOLTAGE_KEYS: 'grid-voltage', GRID_OFF_MAX_VOLTS: '20', GRID_ON_MIN_VOLTS: '180',
+  TELEMETRY_MAX_AGE_SECONDS: '600', POLL_INTERVAL_SECONDS: '300', REQUEST_TIMEOUT_SECONDS: '15',
+  MATTER_STORAGE_PATH: '/data/matter', MATTER_NODE_IDS: '1,2',
+  MATTER_COMMISSIONING_TIMEOUT_SECONDS: '45', MATTER_OPERATION_TIMEOUT_SECONDS: '15', LOG_LEVEL: 'INFO',
 };
 
 test('loads optional Matter IPv4 addresses for configured node IDs', () => {
