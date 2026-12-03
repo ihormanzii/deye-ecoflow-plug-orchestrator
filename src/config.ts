@@ -1,7 +1,11 @@
 import { isAbsolute } from 'node:path';
 import { isIPv4 } from 'node:net';
+import { ServiceError } from './errors.ts';
 
-export class ConfigError extends Error {}
+/** Invalid configuration; its message is printed verbatim at startup. */
+export class ConfigError extends ServiceError {
+  name = 'ConfigError';
+}
 
 export type LogLevel = 'INFO' | 'WARN' | 'ERROR';
 
@@ -86,6 +90,8 @@ export function readConfig(env: Record<string, string | undefined>): Config {
     return value;
   }
 
+  const milliseconds = (name: string) => seconds(name) * 1000;
+
   function volts(name: string): number {
     const value = Number(required(name));
     if (!Number.isFinite(value) || value < 0) {
@@ -110,33 +116,29 @@ export function readConfig(env: Record<string, string | undefined>): Config {
   }
 
   const nodeIds = list('MATTER_NODE_IDS').map(value => nodeId(value, 'MATTER_NODE_IDS'));
-  const ipv4Addresses = new Map<bigint, NetworkAddress>();
-  if (env.MATTER_NODE_IPV4_ADDRESSES?.trim()) {
-    for (const entry of list('MATTER_NODE_IPV4_ADDRESSES')) {
-      const match = /^(\d+)=([^:]+):(\d+)$/.exec(entry);
-      if (!match) throw new ConfigError('MATTER_NODE_IPV4_ADDRESSES entries must use node-id=IPv4:port');
-      const [, idText, ip = '', portText] = match;
-      const id = nodeId(idText, 'MATTER_NODE_IPV4_ADDRESSES');
-      const port = Number(portText);
-      if (!isIPv4(ip) || port < 1 || port > 65535 || !nodeIds.includes(id) || ipv4Addresses.has(id)) {
-        throw new ConfigError('MATTER_NODE_IPV4_ADDRESSES requires valid addresses and unique configured node IDs');
+
+  // Parses an optional "node-id=value,..." list; each ID must be configured and appear once.
+  function nodeEntries<T>(name: string, format: string, parse: (value: string) => T | undefined): Map<bigint, T> {
+    const entries = new Map<bigint, T>();
+    if (!env[name]?.trim()) return entries;
+    for (const entry of list(name)) {
+      const separator = entry.indexOf('=');
+      const id = nodeId(entry.slice(0, Math.max(separator, 0)).trim(), name);
+      const value = separator > 0 ? parse(entry.slice(separator + 1).trim()) : undefined;
+      if (value === undefined || !nodeIds.includes(id) || entries.has(id)) {
+        throw new ConfigError(`${name} requires ${format} entries for unique configured node IDs`);
       }
-      ipv4Addresses.set(id, { ip, port, type: 'udp' });
+      entries.set(id, value);
     }
+    return entries;
   }
 
-  const nodeNames = new Map<bigint, string>();
-  if (env.MATTER_NODE_NAMES?.trim()) {
-    for (const entry of list('MATTER_NODE_NAMES')) {
-      const separator = entry.indexOf('=');
-      const id = nodeId(separator > 0 ? entry.slice(0, separator).trim() : undefined, 'MATTER_NODE_NAMES');
-      const name = entry.slice(separator + 1).trim();
-      if (!name || name.length > 64 || !nodeIds.includes(id) || nodeNames.has(id)) {
-        throw new ConfigError('MATTER_NODE_NAMES requires node-id=name entries (up to 64 characters) for unique configured node IDs');
-      }
-      nodeNames.set(id, name);
-    }
-  }
+  const ipv4Addresses = nodeEntries('MATTER_NODE_IPV4_ADDRESSES', 'node-id=IPv4:port', (value): NetworkAddress | undefined => {
+    const [, ip = '', port = '0'] = /^([^:]+):(\d+)$/.exec(value) ?? [];
+    return isIPv4(ip) && Number(port) >= 1 && Number(port) <= 65535 ? { ip, port: Number(port), type: 'udp' } : undefined;
+  });
+  const nodeNames = nodeEntries('MATTER_NODE_NAMES', 'node-id=name (up to 64 characters)',
+    value => (value && value.length <= 64 ? value : undefined));
 
   let pairing: MatterPairing | undefined;
   if (env.MATTER_PAIRING?.trim()) {
@@ -151,6 +153,8 @@ export function readConfig(env: Record<string, string | undefined>): Config {
   if (!isAbsolute(storagePath)) throw new ConfigError('MATTER_STORAGE_PATH must be an absolute path');
   const backupPath = env.MATTER_BACKUP_PATH?.trim();
   if (backupPath && !isAbsolute(backupPath)) throw new ConfigError('MATTER_BACKUP_PATH must be an absolute path');
+  const requestTimeoutMs = milliseconds('REQUEST_TIMEOUT_SECONDS');
+
   let telegram: TelegramConfig | undefined;
   const telegramToken = env.TELEGRAM_BOT_TOKEN?.trim();
   const telegramChat = env.TELEGRAM_CHAT_ID?.trim();
@@ -161,7 +165,7 @@ export function readConfig(env: Record<string, string | undefined>): Config {
     if (!telegramChat || !/^(?:-?\d+|@[A-Za-z]\w{3,})$/.test(telegramChat)) {
       throw new ConfigError('TELEGRAM_CHAT_ID must be a numeric chat ID or an @channel username when TELEGRAM_BOT_TOKEN is set');
     }
-    telegram = { token: telegramToken, chatId: telegramChat, timeoutMs: seconds('REQUEST_TIMEOUT_SECONDS') * 1000 };
+    telegram = { token: telegramToken, chatId: telegramChat, timeoutMs: requestTimeoutMs };
   }
 
   const logLevel = required('LOG_LEVEL').trim().toUpperCase();
@@ -175,7 +179,7 @@ export function readConfig(env: Record<string, string | undefined>): Config {
       email: required('DEYE_EMAIL'),
       password: required('DEYE_PASSWORD'),
       deviceSn: required('DEYE_DEVICE_SN'),
-      timeoutMs: seconds('REQUEST_TIMEOUT_SECONDS') * 1000,
+      timeoutMs: requestTimeoutMs,
       grid: { keys: list('DEYE_GRID_VOLTAGE_KEYS'), offMax, onMin, maxAge: seconds('TELEMETRY_MAX_AGE_SECONDS') },
     },
     matter: {
@@ -186,11 +190,11 @@ export function readConfig(env: Record<string, string | undefined>): Config {
       storagePath,
       backupPath,
       commissioningTimeout: seconds('MATTER_COMMISSIONING_TIMEOUT_SECONDS'),
-      operationTimeoutMs: seconds('MATTER_OPERATION_TIMEOUT_SECONDS') * 1000,
+      operationTimeoutMs: milliseconds('MATTER_OPERATION_TIMEOUT_SECONDS'),
       mdnsInterface: env.MATTER_MDNS_NETWORK_INTERFACE?.trim(),
     },
     telegram,
-    pollIntervalMs: seconds('POLL_INTERVAL_SECONDS') * 1000,
+    pollIntervalMs: milliseconds('POLL_INTERVAL_SECONDS'),
     logLevel,
   };
 }

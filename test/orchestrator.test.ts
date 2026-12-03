@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { DeyeError, GRID_OFF, GRID_ON, type GridStatus, UNKNOWN } from '../src/deye.ts';
-import { type Cycle, runCycle } from '../src/orchestrator.ts';
+import { MatterError, ServiceError } from '../src/errors.ts';
+import { type Cycle, runCycle, switchMessage } from '../src/orchestrator.ts';
 
 type GetGridStatus = Cycle['deye']['getGridStatus'];
 type SyncPlug = Cycle['matter']['syncPlug'];
@@ -51,8 +52,8 @@ test('keeps all plugs untouched when Deye reports unknown or fails', async () =>
 
 test('reports health checks only for what the cycle exercised', async () => {
   const deyeAuth = 'Deye authentication rejected';
-  const matterError = Object.assign(new Error('node is not commissioned'), { name: 'MatterError' });
-  const timeout = Object.assign(new Error('no response within 15 s'), { name: 'MatterError', unreachable: true });
+  const matterError = new MatterError('node is not commissioned');
+  const timeout = new MatterError('no response within 15 s', { unreachable: true });
 
   let { cycle } = setup(async () => { throw new DeyeError('Deye authentication was rejected', 'auth'); });
   assert.deepEqual(await runCycle(cycle), new Map([[deyeAuth, false]]));
@@ -78,7 +79,7 @@ test('notifies once per cycle with the plugs that switched, and survives notifie
   let failNotifier = false;
   const notifier = {
     send: async (text: string) => {
-      if (failNotifier) throw Object.assign(new Error('request returned HTTP 403'), { name: 'TelegramError' });
+      if (failNotifier) throw new ServiceError('request returned HTTP 403');
       sent.push(text);
     },
   };
@@ -107,4 +108,10 @@ test('notifies once per cycle with the plugs that switched, and survives notifie
   relays = new Map([[1n, false], [2n, true], [3n, true]]);
   await runCycle(cycle);
   assert.deepEqual(sent.slice(1), ['🟢 Grid ON:\n - Main Bedroom Lodgia 🟢']);
+});
+
+test('the switch message lists plugs by name, falling back to the node ID', () => {
+  const names = new Map([[1n, 'Main Bedroom']]);
+  assert.equal(switchMessage(false, [1n, 2n], names), '🔴 Grid OFF:\n - Main Bedroom 🔴\n - Matter node 2 🔴');
+  assert.equal(switchMessage(true, [2n]), '🟢 Grid ON:\n - Matter node 2 🟢');
 });

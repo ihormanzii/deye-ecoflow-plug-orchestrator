@@ -1,16 +1,17 @@
 import { DeyeError, GRID_ON, UNKNOWN, type GridStatus } from './deye.ts';
+import { describeError, MatterError } from './errors.ts';
 import type { HealthChecks } from './health.ts';
+import type { Logger } from './log.ts';
 
-export interface Logger {
-  info(message: string): void;
-  warn(message: string): void;
+export interface Notifier {
+  send(text: string, signal?: AbortSignal): Promise<void>;
 }
 
-/** The parts of the Deye client, Matter controller and notifier a cycle uses, so tests can pass fakes. */
+/** What one cycle needs: narrow interfaces, so tests can pass fakes. */
 export interface Cycle {
   deye: { getGridStatus(signal?: AbortSignal): Promise<GridStatus> };
   matter: { syncPlug(id: bigint, desired: boolean, signal?: AbortSignal): Promise<boolean> };
-  notifier?: { send(text: string, signal?: AbortSignal): Promise<void> } | undefined;
+  notifier?: Notifier | undefined;
   nodeIds: bigint[];
   /** Friendly plug names for notifications; unnamed plugs appear as "Matter node <id>". */
   nodeNames?: Map<bigint, string>;
@@ -21,61 +22,75 @@ export interface Cycle {
 const DEYE_AUTH_CHECK = 'Deye authentication rejected';
 const plugCheck = (id: bigint) => `Matter node ${id} unreachable`;
 
-// Returns the health checks this cycle could evaluate, as a map of check name to whether it passed.
-// A check that was not exercised (for example plugs while the grid is UNKNOWN) is left out.
-export async function runCycle({ deye, matter, notifier, nodeIds, nodeNames, log, signal }: Cycle): Promise<HealthChecks> {
+/** The notification text for the plugs that switched, e.g. "🔴 Grid OFF:\n - Kitchen 🔴". */
+export function switchMessage(desired: boolean, switched: bigint[], nodeNames = new Map<bigint, string>()): string {
+  const icon = desired ? '🟢' : '🔴';
+  const plugs = switched.map(id => ` - ${nodeNames.get(id) ?? `Matter node ${id}`} ${icon}`);
+  return [`${icon} Grid ${desired ? 'ON' : 'OFF'}:`, ...plugs].join('\n');
+}
+
+/**
+ * One poll: read the grid, bring every plug to the matching state, then notify about the plugs that switched.
+ * Returns the health checks this cycle could evaluate; a check that was not exercised (for example plugs while the
+ * grid is UNKNOWN) is left out.
+ */
+export async function runCycle(cycle: Cycle): Promise<HealthChecks> {
   const checks: HealthChecks = new Map();
+  const desired = await desiredPlugState(cycle, checks);
+  if (desired === undefined) return checks;
+  const switched = await syncPlugs(cycle, desired, checks);
+  // Notify only after switching, so a slow or failing notifier never delays or blocks plug control.
+  if (switched.length) await notify(cycle, switchMessage(desired, switched, cycle.nodeNames));
+  return checks;
+}
+
+/** true for GRID_ON, false for GRID_OFF, undefined when the plugs must be left alone. */
+async function desiredPlugState({ deye, log, signal }: Cycle, checks: HealthChecks): Promise<boolean | undefined> {
   let grid: GridStatus;
   try {
     grid = await deye.getGridStatus(signal);
   } catch (error) {
-    if (signal?.aborted) return checks;
+    if (signal?.aborted) return undefined;
     if (error instanceof DeyeError && error.kind === 'auth') checks.set(DEYE_AUTH_CHECK, false);
-    log.warn(`UNKNOWN (${error instanceof DeyeError ? error.message : 'Deye request failed'})`);
-    return checks;
+    log.warn(`UNKNOWN (${describeError(error)})`);
+    return undefined;
   }
-  if (signal?.aborted) return checks;
+  if (signal?.aborted) return undefined;
   checks.set(DEYE_AUTH_CHECK, true);
   if (grid.state === UNKNOWN) {
     log.warn(`UNKNOWN (${grid.reason})`);
-    return checks;
+    return undefined;
   }
-
   log.info(grid.state);
-  const desired = grid.state === GRID_ON;
-  const switched: bigint[] = [];
-  await Promise.all(nodeIds.map(async id => {
-    try {
-      if (await matter.syncPlug(id, desired, signal)) {
-        log.info(`Matter node ${id} switched ${desired ? 'ON' : 'OFF'}`);
-        switched.push(id);
-      }
-      checks.set(plugCheck(id), true);
-    } catch (error) {
-      if (signal?.aborted) return;
-      // A MatterError is one of our own checks (not commissioned, ambiguous endpoint) unless it is marked
-      // unreachable; any other error is also a communication failure.
-      const { name, message, unreachable } = (error ?? {}) as { name?: string; message?: string; unreachable?: boolean };
-      const isMatterError = name === 'MatterError';
-      if (!isMatterError || unreachable) checks.set(plugCheck(id), false);
-      log.warn(`Matter node ${id} operation failed (${isMatterError ? message : name ?? 'Error'})`);
-    }
-  }));
+  return grid.state === GRID_ON;
+}
 
-  // Notify only after switching, so a slow or failing notifier never delays or blocks plug control.
-  if (notifier && switched.length && !signal?.aborted) {
-    const icon = desired ? '🟢' : '🔴';
-    const plugs = nodeIds.filter(id => switched.includes(id))
-      .map(id => ` - ${nodeNames?.get(id) ?? `Matter node ${id}`} ${icon}`);
-    const text = [`${icon} Grid ${desired ? 'ON' : 'OFF'}:`, ...plugs].join('\n');
+/** Syncs all plugs in parallel and returns the ones that switched, in configuration order. */
+async function syncPlugs({ matter, nodeIds, log, signal }: Cycle, desired: boolean,
+  checks: HealthChecks): Promise<bigint[]> {
+  const switched = await Promise.all(nodeIds.map(async id => {
     try {
-      await notifier.send(text, signal);
+      const changed = await matter.syncPlug(id, desired, signal);
+      checks.set(plugCheck(id), true);
+      if (changed) log.info(`Matter node ${id} switched ${desired ? 'ON' : 'OFF'}`);
+      return changed;
     } catch (error) {
       if (!signal?.aborted) {
-        const reason = error instanceof Error && error.name === 'TelegramError' ? error.message : 'Error';
-        log.warn(`Telegram notification failed (${reason})`);
+        // A MatterError means the plug answered with something unusable, unless it is marked unreachable.
+        if (!(error instanceof MatterError) || error.unreachable) checks.set(plugCheck(id), false);
+        log.warn(`Matter node ${id} operation failed (${describeError(error)})`);
       }
+      return false;
     }
+  }));
+  return nodeIds.filter((_, index) => switched[index]);
+}
+
+async function notify({ notifier, log, signal }: Cycle, text: string): Promise<void> {
+  if (!notifier || signal?.aborted) return;
+  try {
+    await notifier.send(text, signal);
+  } catch (error) {
+    if (!signal?.aborted) log.warn(`Telegram notification failed (${describeError(error)})`);
   }
-  return checks;
 }

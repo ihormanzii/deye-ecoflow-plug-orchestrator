@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { DeyeConfig, GridConfig } from './config.ts';
+import { ServiceError } from './errors.ts';
+import { postJson } from './requests.ts';
 
 export const GRID_ON = 'GRID_ON';
 export const GRID_OFF = 'GRID_OFF';
@@ -52,7 +54,8 @@ export function gridStatus(device: unknown, { keys, offMax, onMin, maxAge }: Gri
  */
 export type DeyeErrorKind = 'rejected' | 'token' | 'auth' | undefined;
 
-export class DeyeError extends Error {
+export class DeyeError extends ServiceError {
+  name = 'DeyeError';
   readonly kind: DeyeErrorKind;
 
   constructor(message: string, kind?: DeyeErrorKind) {
@@ -66,36 +69,24 @@ const kindOf = (error: unknown): DeyeErrorKind => (error instanceof DeyeError ? 
 export class DeyeClient {
   #token: string | undefined;
   #renewAt = 0;
-  readonly config: DeyeConfig;
-  readonly fetch: typeof globalThis.fetch;
+  readonly #config: DeyeConfig;
+  readonly #fetch: typeof globalThis.fetch;
 
   constructor(config: DeyeConfig, fetch: typeof globalThis.fetch = globalThis.fetch) {
-    this.config = config;
-    this.fetch = fetch;
+    this.#config = config;
+    this.#fetch = fetch;
   }
 
+  // Timeouts and network failures surface as transient ServiceErrors from postJson; refusals become DeyeErrors.
   async #post(url: URL, body: unknown, label: string, signal?: AbortSignal, authorization?: string): Promise<Json> {
-    const deadline = AbortSignal.timeout(this.config.timeoutMs);
-    const headers: Record<string, string> = { 'content-type': 'application/json' };
-    if (authorization) headers.authorization = authorization;
-
-    let response: Response;
-    let data: unknown;
-    try {
-      response = await this.fetch(url, {
-        method: 'POST', headers, body: JSON.stringify(body), redirect: 'error',
-        signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
-      });
-      if (response.ok) data = await response.json();
-    } catch {
-      throw new DeyeError(`${label} ${deadline.aborted ? 'timed out' : 'failed to return a JSON response'}`);
-    }
+    const response = await postJson(this.#fetch, url, body, {
+      label, timeoutMs: this.#config.timeoutMs, signal, headers: authorization ? { authorization } : {},
+    });
     if (!response.ok) {
-      // Release the unread body so the connection is freed now rather than at garbage collection.
-      response.body?.cancel().catch(() => {});
       const kind = response.status === 401 ? 'token' : response.status < 500 ? 'rejected' : undefined;
       throw new DeyeError(`${label} returned HTTP ${response.status}`, kind);
     }
+    const { data } = response;
     if (!isObject(data) || data.success !== true) {
       const code = isObject(data) ? String(data.code) : '';
       throw new DeyeError(`${label} was rejected`, code === '2101019' ? 'token' : 'rejected');
@@ -105,7 +96,7 @@ export class DeyeClient {
 
   async #authenticate(signal?: AbortSignal): Promise<string> {
     if (this.#token && Date.now() < this.#renewAt) return this.#token;
-    const { apiUrl, appId, appSecret, email, password } = this.config;
+    const { apiUrl, appId, appSecret, email, password } = this.#config;
     const url = new URL('/v1.0/account/token', apiUrl);
     url.searchParams.set('appId', appId);
     let data: Json;
@@ -128,7 +119,7 @@ export class DeyeClient {
   }
 
   async getGridStatus(signal?: AbortSignal): Promise<GridStatus> {
-    const { apiUrl, deviceSn, grid } = this.config;
+    const { apiUrl, deviceSn, grid } = this.#config;
     const url = new URL('/v1.0/device/latest', apiUrl);
     const latest = async () => this.#post(url, { deviceList: [deviceSn], deviceType: 'INVERTER' },
       'Deye telemetry request', signal, await this.#authenticate(signal));

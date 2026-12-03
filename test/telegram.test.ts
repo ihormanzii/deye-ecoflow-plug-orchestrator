@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { TelegramError, TelegramNotifier } from '../src/telegram.ts';
+import { ServiceError } from '../src/errors.ts';
+import { TelegramNotifier } from '../src/telegram.ts';
 
 const token = '123456:ABCdefGhIJKlmNoPQRsTUVwxyZ-0123456789';
 const config = { token, chatId: '@plug_alerts', timeoutMs: 1000 };
@@ -25,9 +26,9 @@ test('reports rejections and network failures without the token', async () => {
     () => { throw new TypeError(`fetch failed for https://api.telegram.org/bot${token}/sendMessage`); },
   ];
   const notifier = new TelegramNotifier(config, async () => replies.shift()!());
-  for (const message of ['request returned HTTP 403', 'request returned HTTP 200', 'request failed']) {
+  for (const message of ['request returned HTTP 403', 'request returned HTTP 200', 'request failed to return a JSON response']) {
     await assert.rejects(notifier.send('text'), error => {
-      assert.ok(error instanceof TelegramError);
+      assert.ok(error instanceof ServiceError);
       assert.equal(error.message, message);
       assert.ok(!error.message.includes(token.split(':')[1]!));
       return true;

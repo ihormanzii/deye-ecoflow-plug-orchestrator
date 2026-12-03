@@ -7,7 +7,8 @@ import { OnOff } from '@matter/main/clusters/on-off';
 import { OnOffPlugInUnitDevice } from '@matter/main/devices/on-off-plug-in-unit';
 import { Status } from '@matter/main/types';
 import type { MatterConfig } from '../src/config.ts';
-import { MatterController, MatterError } from '../src/matter.ts';
+import { MatterError } from '../src/errors.ts';
+import { MatterController } from '../src/matter.ts';
 
 interface Report { kind: string; path: { endpointId: number; clusterId: number }; value: unknown }
 type ReadRequest = { abort: AbortSignal; includeKnownVersions?: boolean };

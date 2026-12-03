@@ -6,6 +6,8 @@ import { OnOffPlugInUnitDevice } from '@matter/main/devices/on-off-plug-in-unit'
 import { type ClientInvoke, type ClientRead, type Fabric, FabricAuthority, Invoke, PeerSet, Read } from '@matter/main/protocol';
 import { type EndpointNumber, ManualPairingCodeCodec, QrPairingCodeCodec, Status, VendorId } from '@matter/main/types';
 import { ConfigError, type MatterConfig, type MatterPairing } from './config.ts';
+import { MatterError } from './errors.ts';
+import { withDeadline } from './requests.ts';
 
 const fabricLabel = 'Deye EcoFlow Orchestrator';
 
@@ -16,18 +18,6 @@ interface SetupCredentials {
   shortDiscriminator?: number;
   vendorId?: VendorId;
   productId?: number;
-}
-
-export class MatterError extends Error {
-  name = 'MatterError';
-
-  /** The plug did not respond, as opposed to responding with something unusable. */
-  readonly unreachable: boolean;
-
-  constructor(message: string, { unreachable = false } = {}) {
-    super(message);
-    this.unreachable = unreachable;
-  }
 }
 
 export class MatterController {
@@ -121,8 +111,7 @@ export class MatterController {
       throw new MatterError('node is not commissioned in this store. Pair it or import the saved Matter data');
     }
 
-    const deadline = AbortSignal.timeout(this.config.operationTimeoutMs);
-    const abort = signal ? AbortSignal.any([signal, deadline]) : deadline;
+    const { deadline, signal: abort } = withDeadline(this.config.operationTimeoutMs, signal);
     try {
       return await this.#sync(peer, desired, abort);
     } catch (error) {
