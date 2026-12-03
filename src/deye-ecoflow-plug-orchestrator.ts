@@ -6,6 +6,7 @@ import { Health } from './health.ts';
 import { createLogger, timestamp } from './log.ts';
 import { importMatterBackup } from './matter-storage.ts';
 import { runCycle } from './orchestrator.ts';
+import { runStartupChecks } from './startup.ts';
 import { TelegramNotifier } from './telegram.ts';
 
 // Consecutive failed checks (one per poll) before the container reports unhealthy.
@@ -45,6 +46,8 @@ async function main() {
         }
       }
     }
+
+    await runStartupChecks({ deye, matter, notifier, nodeIds, nodeNames, log, signal });
 
     while (!signal.aborted) {
       const started = performance.now();

@@ -118,25 +118,57 @@ export class DeyeClient {
     return this.#token;
   }
 
-  async getGridStatus(signal?: AbortSignal): Promise<GridStatus> {
-    const { apiUrl, deviceSn, grid } = this.#config;
-    const url = new URL('/v1.0/device/latest', apiUrl);
-    const latest = async () => this.#post(url, { deviceList: [deviceSn], deviceType: 'INVERTER' },
-      'Deye telemetry request', signal, await this.#authenticate(signal));
+  /** Obtains a Deye Cloud access token (or reuses a valid one); throws a DeyeError of kind `auth` when refused. */
+  async authenticate(signal?: AbortSignal): Promise<void> {
+    await this.#authenticate(signal);
+  }
 
-    let data: Json;
+  /** A request with the bearer token, renewing it once when Deye rejects it. */
+  async #authorized(url: URL, body: unknown, label: string, signal?: AbortSignal): Promise<Json> {
+    const request = async () => this.#post(url, body, label, signal, await this.#authenticate(signal));
     try {
-      data = await latest();
+      return await request();
     } catch (error) {
       if (kindOf(error) !== 'token') throw error;
       this.#token = undefined;
       try {
-        data = await latest();
+        return await request();
       } catch (retryError) {
         throw kindOf(retryError) === 'token' ? new DeyeError('Deye rejected a freshly issued token', 'auth') : retryError;
       }
     }
+  }
 
+  /**
+   * Finds the plant holding the configured inverter and checks that the inverter and its logger are online in Deye
+   * Cloud. Throws a DeyeError describing the first problem found.
+   */
+  async checkPlant(signal?: AbortSignal): Promise<void> {
+    const { apiUrl, deviceSn } = this.#config;
+    const url = new URL('/v1.0/station/listWithDevice', apiUrl);
+    const size = 20;
+    for (let page = 1; page <= 50; page++) {
+      const data = await this.#authorized(url, { page, size }, 'Deye plant request', signal);
+      const plants = Array.isArray(data.stationList) ? data.stationList.filter(isObject) : [];
+      for (const plant of plants) {
+        const devices = Array.isArray(plant.deviceListItems) ? plant.deviceListItems.filter(isObject) : [];
+        const inverter = devices.find(device => device.deviceSn === deviceSn);
+        if (!inverter) continue;
+        const logger = devices.find(device => device.deviceType === 'COLLECTOR' && device.deviceId === inverter.parentId);
+        if (!logger) throw new DeyeError('no Deye logger is linked to the inverter');
+        if (logger.connectStatus !== 1) throw new DeyeError('the Deye logger is offline');
+        if (inverter.connectStatus !== 1) throw new DeyeError('the inverter is offline in Deye Cloud');
+        return;
+      }
+      if (plants.length < size) break;
+    }
+    throw new DeyeError('the inverter DEYE_DEVICE_SN was not found in any Deye plant');
+  }
+
+  async getGridStatus(signal?: AbortSignal): Promise<GridStatus> {
+    const { apiUrl, deviceSn, grid } = this.#config;
+    const data = await this.#authorized(new URL('/v1.0/device/latest', apiUrl),
+      { deviceList: [deviceSn], deviceType: 'INVERTER' }, 'Deye telemetry request', signal);
     const devices = Array.isArray(data.deviceDataList)
       ? data.deviceDataList.filter((device: unknown) => isObject(device) && device.deviceSn === deviceSn) : [];
     return gridStatus(devices.length === 1 ? devices[0] : undefined, grid);

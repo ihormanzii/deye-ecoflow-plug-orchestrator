@@ -146,3 +146,41 @@ test('renews the token up to one minute before it expires', async t => {
     '/v1.0/account/token', '/v1.0/device/latest', '/v1.0/device/latest', '/v1.0/account/token', '/v1.0/device/latest',
   ]);
 });
+
+test('checks that the configured inverter and its logger are online in a Deye plant', async () => {
+  const token = { success: true, accessToken: 'token', expiresIn: '3600' };
+  const plant = (inverter: object, logger: object = { deviceType: 'COLLECTOR', deviceId: 10, connectStatus: 1 }) => ({
+    success: true,
+    stationList: [
+      { deviceListItems: [{ deviceSn: 'other', deviceType: 'INVERTER', deviceId: 1, parentId: 0, connectStatus: 0 }] },
+      { deviceListItems: [logger, { deviceSn: 'inverter', deviceType: 'INVERTER', deviceId: 11, parentId: 10, ...inverter }] },
+    ],
+  });
+  const online = { connectStatus: 1 };
+
+  const { client, paths } = scriptedClient([token, plant(online)]);
+  await client.authenticate();
+  await client.checkPlant();
+  assert.deepEqual(paths, ['/v1.0/account/token', '/v1.0/station/listWithDevice']);
+
+  const failures: [object, string][] = [
+    [plant({ connectStatus: 0 }), 'the inverter is offline in Deye Cloud'],
+    [plant(online, { deviceType: 'COLLECTOR', deviceId: 10, connectStatus: 2 }), 'the Deye logger is offline'],
+    [plant(online, { deviceType: 'COLLECTOR', deviceId: 99, connectStatus: 1 }), 'no Deye logger is linked to the inverter'],
+    [{ success: true, stationList: [] }, 'the inverter DEYE_DEVICE_SN was not found in any Deye plant'],
+  ];
+  for (const [response, message] of failures) {
+    const { client } = scriptedClient([token, response]);
+    await assert.rejects(client.checkPlant(), error => error instanceof DeyeError && error.message === message);
+  }
+});
+
+test('the plant check renews a rejected token and reports refused credentials as auth failures', async () => {
+  const token = { success: true, accessToken: 'token', expiresIn: '3600' };
+  const { client, paths } = scriptedClient([token, { success: false, code: '2101019' }, token, { success: true, stationList: [] }]);
+  await assert.rejects(client.checkPlant(), /not found in any Deye plant/);
+  assert.equal(paths.length, 4);
+
+  const refused = scriptedClient([{ success: false, code: '2101006' }]);
+  await assert.rejects(refused.client.authenticate(), error => error instanceof DeyeError && error.kind === 'auth');
+});

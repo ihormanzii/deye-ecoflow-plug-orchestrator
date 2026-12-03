@@ -6,6 +6,8 @@ Turns EcoFlow Smart Plugs **on when the grid is up** and **off during an outage*
 
 Every 5 minutes the service:
 
+At startup it checks each connection once, read-only, and logs `OK` or `FAIL` for each step: the Deye Cloud token, the plant (inverter and logger online), each plug's connection, and each plug's current state (`UP`, `DOWN` or `UNKNOWN`). Problems are also posted to Telegram. Then, every poll, it:
+
 1. Reads the grid voltage from Deye Cloud.
 2. Decides the grid state: **GRID_ON** if every configured voltage is at or above `GRID_ON_MIN_VOLTS`, **GRID_OFF** if every voltage is at or below `GRID_OFF_MAX_VOLTS`, otherwise **UNKNOWN**. Stale, missing or odd readings and request errors are also UNKNOWN, and the plugs are left alone.
 3. Reads each plug over Matter on your LAN and switches it only if needed. An unreachable plug is retried on the next poll.
@@ -24,7 +26,7 @@ It's one Node.js 24 process in TypeScript (run directly, no build step) with one
    docker compose up -d --build
    docker compose logs -f orchestrator
    ```
-   The first start logs `Imported saved Matter controller data`, then a `GRID_ON` or `GRID_OFF` line every poll.
+   The first start logs `Imported saved Matter controller data`. Every start then logs the startup checks (for example `Deye Cloud API token fetch: OK`), followed by a `GRID_ON` or `GRID_OFF` line every poll.
 
 | Task | Command |
 | --- | --- |
@@ -68,6 +70,13 @@ When plugs switch, the service posts one message per poll, listing only the plug
 ```
 
 Messages are sent after switching, so Telegram never delays the plugs. A failed message is logged and not retried.
+
+Problems found by the startup checks are posted too: one message for a failed Deye token or plant check, and one listing every plug that is not reachable or reports an UNKNOWN state:
+
+```text
+⚠️ EcoFlow SmartPlug startup check failed:
+ - Kitchen: not reachable (no response within 15 s)
+```
 
 1. Message [@BotFather](https://t.me/BotFather), send `/newbot`, and copy the token.
 2. Create a channel and add the bot as an **administrator** that can post messages.

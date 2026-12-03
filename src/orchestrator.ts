@@ -22,10 +22,13 @@ export interface Cycle {
 const DEYE_AUTH_CHECK = 'Deye authentication rejected';
 const plugCheck = (id: bigint) => `Matter node ${id} unreachable`;
 
+/** A plug's configured name, or "Matter node <id>" when it has none. */
+export const plugName = (id: bigint, nodeNames?: Map<bigint, string>) => nodeNames?.get(id) ?? `Matter node ${id}`;
+
 /** The notification text for the plugs that switched, e.g. "🔴 Grid OFF:\n - Kitchen 🔴". */
 export function switchMessage(desired: boolean, switched: bigint[], nodeNames = new Map<bigint, string>()): string {
   const icon = desired ? '🟢' : '🔴';
-  const plugs = switched.map(id => ` - ${nodeNames.get(id) ?? `Matter node ${id}`} ${icon}`);
+  const plugs = switched.map(id => ` - ${plugName(id, nodeNames)} ${icon}`);
   return [`${icon} Grid ${desired ? 'ON' : 'OFF'}:`, ...plugs].join('\n');
 }
 
@@ -86,7 +89,9 @@ async function syncPlugs({ matter, nodeIds, log, signal }: Cycle, desired: boole
   return nodeIds.filter((_, index) => switched[index]);
 }
 
-async function notify({ notifier, log, signal }: Cycle, text: string): Promise<void> {
+/** Sends a Telegram message if configured; a failure is logged and never retried. */
+export async function notify({ notifier, log, signal }: Pick<Cycle, 'notifier' | 'log' | 'signal'>,
+  text: string): Promise<void> {
   if (!notifier || signal?.aborted) return;
   try {
     await notifier.send(text, signal);

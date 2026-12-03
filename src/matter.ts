@@ -105,7 +105,21 @@ export class MatterController {
     return true;
   }
 
+  /**
+   * Reads the relay without changing it: true for on, false for off, undefined when the plug answered without an
+   * unambiguous On/Off plug endpoint.
+   */
+  async readPlug(id: bigint, signal?: AbortSignal): Promise<boolean | undefined> {
+    return this.#withPlug(id, signal, async (peer, abort) => (await this.#readState(peer, abort))?.on);
+  }
+
   async syncPlug(id: bigint, desired: boolean, signal?: AbortSignal): Promise<boolean> {
+    return this.#withPlug(id, signal, (peer, abort) => this.#sync(peer, desired, abort));
+  }
+
+  /** Runs an operation on a commissioned plug within the operation deadline. */
+  async #withPlug<T>(id: bigint, signal: AbortSignal | undefined,
+    operation: (peer: ClientNode, abort: AbortSignal) => Promise<T>): Promise<T> {
     const peer = this.#peer(id);
     if (!peer?.lifecycle.isCommissioned) {
       throw new MatterError('node is not commissioned in this store. Pair it or import the saved Matter data');
@@ -113,7 +127,7 @@ export class MatterController {
 
     const { deadline, signal: abort } = withDeadline(this.config.operationTimeoutMs, signal);
     try {
-      return await this.#sync(peer, desired, abort);
+      return await operation(peer, abort);
     } catch (error) {
       if (deadline.aborted && !signal?.aborted && !(error instanceof MatterError)) {
         throw new MatterError(`no response within ${this.config.operationTimeoutMs / 1000} s`, { unreachable: true });
@@ -122,7 +136,7 @@ export class MatterController {
     }
   }
 
-  async #sync(peer: ClientNode, desired: boolean, abort: AbortSignal): Promise<boolean> {
+  async #readState(peer: ClientNode, abort: AbortSignal): Promise<{ endpoint: EndpointNumber; on: boolean } | undefined> {
     const request = Read(
       Read.Attribute({ cluster: Descriptor, attributes: 'deviceTypeList' }),
       Read.Attribute({ cluster: OnOff, attributes: 'onOff' }),
@@ -144,10 +158,15 @@ export class MatterController {
     }
     const endpoints = [...plugEndpoints];
     const [endpoint] = endpoints;
-    if (endpoints.length !== 1 || endpoint === undefined || !states.has(endpoint)) {
-      throw new MatterError('could not read an unambiguous On/Off plug endpoint');
-    }
-    if (states.get(endpoint) === desired) return false;
+    const on = endpoint === undefined ? undefined : states.get(endpoint);
+    return endpoints.length === 1 && endpoint !== undefined && on !== undefined ? { endpoint, on } : undefined;
+  }
+
+  async #sync(peer: ClientNode, desired: boolean, abort: AbortSignal): Promise<boolean> {
+    const state = await this.#readState(peer, abort);
+    if (!state) throw new MatterError('could not read an unambiguous On/Off plug endpoint');
+    const { endpoint, on } = state;
+    if (on === desired) return false;
 
     abort.throwIfAborted();
     const command: ClientInvoke = {

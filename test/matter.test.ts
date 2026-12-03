@@ -42,6 +42,16 @@ test('reads the live relay state and sends nothing when it already matches', asy
   assert.equal(calls.reads[0]?.includeKnownVersions, true);
 });
 
+test('reads a plug without switching it, UNKNOWN for an ambiguous answer', async () => {
+  for (const on of [true, false]) {
+    const { matter, calls } = controller(plugEndpoint(1, on));
+    assert.equal(await matter.readPlug(7n), on);
+    assert.equal(calls.invokes, 0);
+  }
+  assert.equal(await controller([...plugEndpoint(1, true), ...plugEndpoint(2, true)]).matter.readPlug(7n), undefined);
+  await assert.rejects(controller(plugEndpoint(1, true), { commissioned: false }).matter.readPlug(7n), MatterError);
+});
+
 test('switches the plug endpoint when its state differs and the command is acknowledged', async () => {
   const { matter, calls } = controller(plugEndpoint(1, true));
   assert.equal(await matter.syncPlug(7n, false), true);
