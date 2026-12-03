@@ -1,26 +1,38 @@
 import { createHash } from 'node:crypto';
+import type { DeyeConfig, GridConfig } from './config.ts';
 
 export const GRID_ON = 'GRID_ON';
 export const GRID_OFF = 'GRID_OFF';
 export const UNKNOWN = 'UNKNOWN';
 
-export function gridStatus(device, { keys, offMax, onMin, maxAge }, now = Date.now() / 1000) {
-  const timestamp = device?.collectionTime;
-  if (!Number.isSafeInteger(timestamp) || timestamp <= 0 || timestamp > now) {
+export type GridStatus =
+  | { state: typeof GRID_ON | typeof GRID_OFF }
+  | { state: typeof UNKNOWN; reason: string };
+
+type Json = Record<string, unknown>;
+const isObject = (value: unknown): value is Json => typeof value === 'object' && value !== null;
+
+export function gridStatus(device: unknown, { keys, offMax, onMin, maxAge }: GridConfig,
+  now = Date.now() / 1000): GridStatus {
+  const timestamp = isObject(device) ? device.collectionTime : undefined;
+  if (!isObject(device) || typeof timestamp !== 'number' || !Number.isSafeInteger(timestamp)
+      || timestamp <= 0 || timestamp > now) {
     return { state: UNKNOWN, reason: 'missing or invalid collection time' };
   }
   if (now - timestamp > maxAge) return { state: UNKNOWN, reason: 'stale telemetry' };
   // deviceState describes the inverter's connection to Deye, not the electrical grid.
   if (device.deviceState === 3) return { state: UNKNOWN, reason: 'inverter offline in Deye Cloud' };
-  if (!Array.isArray(device.dataList) || !keys.length) {
+  const { dataList } = device;
+  if (!Array.isArray(dataList) || !keys.length) {
     return { state: UNKNOWN, reason: 'missing voltage telemetry' };
   }
 
-  const readings = [];
+  const readings: number[] = [];
   for (const key of keys) {
-    const matches = device.dataList.filter(point => point?.key === key);
-    if (matches.length !== 1) return { state: UNKNOWN, reason: 'missing or duplicate grid voltage reading' };
-    const { unit, value } = matches[0];
+    const matches = dataList.filter((point: unknown) => isObject(point) && point.key === key) as Json[];
+    const [match] = matches;
+    if (matches.length !== 1 || !match) return { state: UNKNOWN, reason: 'missing or duplicate grid voltage reading' };
+    const { unit, value } = match;
     const decimal = typeof value === 'number' || (typeof value === 'string' && /^\d+(?:\.\d+)?$/.test(value.trim()));
     const voltage = decimal ? Number(value) : NaN;
     if (typeof unit !== 'string' || unit.trim() !== 'V' || !Number.isFinite(voltage) || voltage < 0) {
@@ -34,31 +46,41 @@ export function gridStatus(device, { keys, offMax, onMin, maxAge }, now = Date.n
   return { state: UNKNOWN, reason: 'grid voltage is inconclusive' };
 }
 
-// kind: undefined for transient failures, 'rejected' for a definitive refusal, 'token' for a rejected bearer
-// token, or 'auth' when Deye refuses the account credentials.
+/**
+ * Why a request failed: `undefined` for transient failures, `rejected` for a definitive refusal, `token` for a
+ * rejected bearer token, or `auth` when Deye refuses the account credentials.
+ */
+export type DeyeErrorKind = 'rejected' | 'token' | 'auth' | undefined;
+
 export class DeyeError extends Error {
-  constructor(message, kind) {
+  readonly kind: DeyeErrorKind;
+
+  constructor(message: string, kind?: DeyeErrorKind) {
     super(message);
     this.kind = kind;
   }
 }
 
-export class DeyeClient {
-  #token;
-  #renewAt = 0;
+const kindOf = (error: unknown): DeyeErrorKind => (error instanceof DeyeError ? error.kind : undefined);
 
-  constructor(config, fetch = globalThis.fetch) {
+export class DeyeClient {
+  #token: string | undefined;
+  #renewAt = 0;
+  readonly config: DeyeConfig;
+  readonly fetch: typeof globalThis.fetch;
+
+  constructor(config: DeyeConfig, fetch: typeof globalThis.fetch = globalThis.fetch) {
     this.config = config;
     this.fetch = fetch;
   }
 
-  async #post(url, body, label, signal, authorization) {
+  async #post(url: URL, body: unknown, label: string, signal?: AbortSignal, authorization?: string): Promise<Json> {
     const deadline = AbortSignal.timeout(this.config.timeoutMs);
-    const headers = { 'content-type': 'application/json' };
+    const headers: Record<string, string> = { 'content-type': 'application/json' };
     if (authorization) headers.authorization = authorization;
 
-    let response;
-    let data;
+    let response: Response;
+    let data: unknown;
     try {
       response = await this.fetch(url, {
         method: 'POST', headers, body: JSON.stringify(body), redirect: 'error',
@@ -74,24 +96,25 @@ export class DeyeClient {
       const kind = response.status === 401 ? 'token' : response.status < 500 ? 'rejected' : undefined;
       throw new DeyeError(`${label} returned HTTP ${response.status}`, kind);
     }
-    if (data?.success !== true) {
-      throw new DeyeError(`${label} was rejected`, String(data?.code) === '2101019' ? 'token' : 'rejected');
+    if (!isObject(data) || data.success !== true) {
+      const code = isObject(data) ? String(data.code) : '';
+      throw new DeyeError(`${label} was rejected`, code === '2101019' ? 'token' : 'rejected');
     }
     return data;
   }
 
-  async #authenticate(signal) {
-    if (this.#token && Date.now() < this.#renewAt) return;
+  async #authenticate(signal?: AbortSignal): Promise<string> {
+    if (this.#token && Date.now() < this.#renewAt) return this.#token;
     const { apiUrl, appId, appSecret, email, password } = this.config;
     const url = new URL('/v1.0/account/token', apiUrl);
     url.searchParams.set('appId', appId);
-    let data;
+    let data: Json;
     try {
       data = await this.#post(url, {
         appSecret, email, password: createHash('sha256').update(password).digest('hex'),
       }, 'Deye authentication', signal);
     } catch (error) {
-      throw error.kind ? new DeyeError(error.message, 'auth') : error;
+      throw error instanceof DeyeError && error.kind ? new DeyeError(error.message, 'auth') : error;
     }
     const token = typeof data.accessToken === 'string' ? data.accessToken.trim().replace(/^Bearer\s+/i, '') : '';
     const expiresIn = Number(data.expiresIn);
@@ -101,31 +124,30 @@ export class DeyeClient {
     this.#token = `Bearer ${token}`;
     // Renew up to one minute early, while retaining most of even a short-lived token.
     this.#renewAt = Date.now() + (expiresIn - Math.min(60, expiresIn / 10)) * 1000;
+    return this.#token;
   }
 
-  async getGridStatus(signal) {
+  async getGridStatus(signal?: AbortSignal): Promise<GridStatus> {
     const { apiUrl, deviceSn, grid } = this.config;
     const url = new URL('/v1.0/device/latest', apiUrl);
-    await this.#authenticate(signal);
-    const latest = () => this.#post(url, { deviceList: [deviceSn], deviceType: 'INVERTER' },
-      'Deye telemetry request', signal, this.#token);
+    const latest = async () => this.#post(url, { deviceList: [deviceSn], deviceType: 'INVERTER' },
+      'Deye telemetry request', signal, await this.#authenticate(signal));
 
-    let data;
+    let data: Json;
     try {
       data = await latest();
     } catch (error) {
-      if (error.kind !== 'token') throw error;
+      if (kindOf(error) !== 'token') throw error;
       this.#token = undefined;
-      await this.#authenticate(signal);
       try {
         data = await latest();
       } catch (retryError) {
-        throw retryError.kind === 'token' ? new DeyeError('Deye rejected a freshly issued token', 'auth') : retryError;
+        throw kindOf(retryError) === 'token' ? new DeyeError('Deye rejected a freshly issued token', 'auth') : retryError;
       }
     }
 
     const devices = Array.isArray(data.deviceDataList)
-      ? data.deviceDataList.filter(device => device?.deviceSn === deviceSn) : [];
+      ? data.deviceDataList.filter((device: unknown) => isObject(device) && device.deviceSn === deviceSn) : [];
     return gridStatus(devices.length === 1 ? devices[0] : undefined, grid);
   }
 }

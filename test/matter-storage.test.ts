@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { importMatterBackup } from '../src/matter-storage.js';
+import { importMatterBackup } from '../src/matter-storage.ts';
 
 test('imports a backup into an empty store and preserves the active store on restart', async t => {
   const root = await mkdtemp(join(tmpdir(), 'matter-backup-test-'));

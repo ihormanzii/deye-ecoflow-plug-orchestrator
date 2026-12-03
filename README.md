@@ -13,7 +13,7 @@ Every 5 minutes (configurable) the service:
    - **UNKNOWN**: anything else (in-between or mixed-phase voltages, missing, duplicate or stale readings, the inverter offline, request errors). The plugs are left alone.
 3. Reads each plug's relay over Matter on your LAN and sends a command only if it needs to change. A plug that can't be reached is retried on the next poll.
 
-It's a single Node.js 24 process with one dependency, [matter.js](https://github.com/matter-js/matter.js/tree/v0.18.1). Deye Cloud is the only cloud service it uses.
+It's a single Node.js 24 process written in TypeScript (Node runs it directly, no build step) with one dependency, [matter.js](https://github.com/matter-js/matter.js/tree/v0.18.1). Deye Cloud is the only cloud service it uses.
 
 ## Quick start (Docker Desktop on a Mac)
 
@@ -136,6 +136,7 @@ Set these in `.env` (see `.env.example`). The container also runs with `TZ=Europ
 
 ```sh
 npm ci
-npm test       # config, Deye client, orchestration, health, and Matter tests (no network)
+npm run typecheck  # tsc, strict
+npm test           # config, Deye, orchestration, health, and Matter tests (no network)
 npm run lint
 ```

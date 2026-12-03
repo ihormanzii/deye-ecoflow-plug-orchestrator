@@ -10,4 +10,4 @@ COPY src/ ./src/
 USER node
 # The service writes this file only after repeated Deye login failures or unreachable plugs.
 HEALTHCHECK --interval=1m --timeout=5s --retries=1 CMD ! cat /tmp/deye-ecoflow-plug-orchestrator-unhealthy 2>/dev/null
-CMD ["node", "src/deye-ecoflow-plug-orchestrator.js"]
+CMD ["node", "src/deye-ecoflow-plug-orchestrator.ts"]

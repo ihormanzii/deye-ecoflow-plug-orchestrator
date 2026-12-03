@@ -1,27 +1,36 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import type { ServerNode } from '@matter/main';
+import type { Fabric } from '@matter/main/protocol';
 import { Descriptor } from '@matter/main/clusters/descriptor';
 import { OnOff } from '@matter/main/clusters/on-off';
 import { OnOffPlugInUnitDevice } from '@matter/main/devices/on-off-plug-in-unit';
 import { Status } from '@matter/main/types';
-import { MatterController, MatterError } from '../src/matter.js';
+import type { MatterConfig } from '../src/config.ts';
+import { MatterController, MatterError } from '../src/matter.ts';
+
+interface Report { kind: string; path: { endpointId: number; clusterId: number }; value: unknown }
+type ReadRequest = { abort: AbortSignal; includeKnownVersions?: boolean };
+type Reply = Report[] | ((request: ReadRequest) => AsyncIterable<Report[]>);
 
 const plugType = [{ deviceType: OnOffPlugInUnitDevice.deviceType, revision: 1 }];
-const attr = (endpointId, clusterId, value) => ({ kind: 'attr-value', path: { endpointId, clusterId }, value });
-const plugEndpoint = (endpointId, on) => [attr(endpointId, Descriptor.id, plugType), attr(endpointId, OnOff.id, on)];
+const attr = (endpointId: number, clusterId: number, value: unknown): Report => ({ kind: 'attr-value', path: { endpointId, clusterId }, value });
+const plugEndpoint = (endpointId: number, on: boolean) => [attr(endpointId, Descriptor.id, plugType), attr(endpointId, OnOff.id, on)];
 
-function controller(report, { status = Status.Success, commissioned = true, timeoutMs = 1000 } = {}) {
-  const calls = { reads: [], invokes: 0 };
+function controller(report: Reply, { status = Status.Success, commissioned = true, timeoutMs = 1000 } = {}) {
+  const calls = { reads: [] as ReadRequest[], invokes: 0 };
   const peer = {
     lifecycle: { isCommissioned: commissioned },
     interaction: {
-      read: request => { calls.reads.push(request); return typeof report === 'function' ? report(request) : [report]; },
+      read: (request: ReadRequest) => { calls.reads.push(request); return typeof report === 'function' ? report(request) : [report]; },
       invoke: () => { calls.invokes++; return [[{ kind: 'cmd-status', status }]]; },
     },
   };
-  const node = { peers: { get: address => (address === 7n ? peer : undefined) } };
-  const fabric = { addressOf: id => id };
-  return { matter: new MatterController(node, fabric, { operationTimeoutMs: timeoutMs }), calls };
+  // Only the members syncPlug touches are faked, so the fakes are cast to the real matter.js types.
+  const node = { peers: { get: (address: bigint) => (address === 7n ? peer : undefined) } } as unknown as ServerNode;
+  const fabric = { addressOf: (id: bigint) => id } as unknown as Fabric;
+  const config = { operationTimeoutMs: timeoutMs } as MatterConfig;
+  return { matter: new MatterController(node, fabric, config), calls };
 }
 
 test('reads the live relay state and sends nothing when it already matches', async () => {
@@ -29,7 +38,7 @@ test('reads the live relay state and sends nothing when it already matches', asy
   const { matter, calls } = controller([attr(0, OnOff.id, false), attr(2, OnOff.id, false), ...plugEndpoint(1, true)]);
   assert.equal(await matter.syncPlug(7n, true), false);
   assert.equal(calls.invokes, 0);
-  assert.equal(calls.reads[0].includeKnownVersions, true);
+  assert.equal(calls.reads[0]?.includeKnownVersions, true);
 });
 
 test('switches the plug endpoint when its state differs and the command is acknowledged', async () => {
@@ -51,8 +60,8 @@ test('refuses ambiguous, unreadable, unacknowledged or uncommissioned plugs', as
 
 test('reports a plug that does not answer within the deadline as unreachable', async () => {
   // Like matter.js, the fake read rejects with its own error class once the abort signal fires.
-  const silent = ({ abort }) => (async function* () {
-    await new Promise((resolve, reject) => abort.addEventListener('abort', () => reject(new Error('Operation aborted'))));
+  const silent = ({ abort }: ReadRequest) => (async function* () {
+    await new Promise((_resolve, reject) => abort.addEventListener('abort', () => reject(new Error('Operation aborted'))));
     yield [];
   })();
   const { matter } = controller(silent, { timeoutMs: 20 });
@@ -62,7 +71,7 @@ test('reports a plug that does not answer within the deadline as unreachable', a
 
 test('a shutdown abort is not reported as an unreachable plug', async () => {
   const shutdown = new AbortController();
-  const silent = ({ abort }) => (async function* () {
+  const silent = ({ abort }: ReadRequest) => (async function* () {
     shutdown.abort();
     abort.throwIfAborted();
     yield [];

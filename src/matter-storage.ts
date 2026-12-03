@@ -1,7 +1,7 @@
 import { cp, mkdir, mkdtemp, readdir, rename, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 
-export async function importMatterBackup(storagePath, backupPath) {
+export async function importMatterBackup(storagePath: string, backupPath: string | undefined): Promise<boolean> {
   if (!backupPath) return false;
 
   await mkdir(storagePath, { recursive: true, mode: 0o700 });
@@ -13,7 +13,7 @@ export async function importMatterBackup(storagePath, backupPath) {
   try {
     if (!(await readdir(source)).length) return false;
   } catch (error) {
-    if (error.code === 'ENOENT') return false;
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
     throw error;
   }
 

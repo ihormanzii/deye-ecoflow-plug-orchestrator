@@ -2,19 +2,19 @@ import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { test } from 'node:test';
-import { Health } from '../src/health.js';
+import { type TestContext, test } from 'node:test';
+import { Health } from '../src/health.ts';
 
-async function setup(t) {
+async function setup(t: TestContext) {
   const dir = await mkdtemp(join(tmpdir(), 'health-test-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
-  const messages = [];
-  const log = { info: message => messages.push(message), warn: message => messages.push(message) };
+  const messages: string[] = [];
+  const log = { info: (message: string) => messages.push(message), warn: (message: string) => messages.push(message) };
   const path = join(dir, 'unhealthy');
   return { health: new Health({ log, threshold: 3, path }), path, messages };
 }
 
-const exists = path => readFile(path, 'utf8').catch(error => (error.code === 'ENOENT' ? undefined : Promise.reject(error)));
+const exists = (path: string) => readFile(path, 'utf8').catch(error => (error.code === 'ENOENT' ? undefined : Promise.reject(error)));
 
 test('reports unhealthy once after consecutive failures and clears on recovery', async t => {
   const { health, path, messages } = await setup(t);
@@ -35,7 +35,7 @@ test('reports unhealthy once after consecutive failures and clears on recovery',
 
 test('a success resets the count and an unchecked cycle leaves it unchanged', async t => {
   const { health, path } = await setup(t);
-  const plug = ok => new Map([['Matter node 1 unreachable', ok]]);
+  const plug = (ok: boolean) => new Map([['Matter node 1 unreachable', ok]]);
 
   for (const checks of [plug(false), plug(false), plug(true), plug(false), plug(false), new Map()]) {
     await health.record(checks);
@@ -56,7 +56,7 @@ test('reset removes a status file left by a previous run', async t => {
 test('a failed status write is logged and retried on the next cycle', async t => {
   const { messages } = await setup(t);
   const health = new Health({
-    log: { info: m => messages.push(m), warn: m => messages.push(m) },
+    log: { info: (m: string) => messages.push(m), warn: (m: string) => messages.push(m) },
     threshold: 1, path: join(tmpdir(), 'missing-dir-for-health-test', 'unhealthy'),
   });
   await health.record(new Map([['x', false]]));

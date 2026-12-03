@@ -1,32 +1,44 @@
 import { mkdir } from 'node:fs/promises';
-import { ControllerBehavior, Environment, Logger, NodeId, Seconds, ServerNode } from '@matter/main';
+import { type ClientNode, ControllerBehavior, Environment, Logger, NodeId, Seconds, ServerNode } from '@matter/main';
 import { Descriptor } from '@matter/main/clusters/descriptor';
 import { OnOff } from '@matter/main/clusters/on-off';
 import { OnOffPlugInUnitDevice } from '@matter/main/devices/on-off-plug-in-unit';
-import { FabricAuthority, Invoke, PeerSet, Read } from '@matter/main/protocol';
-import { ManualPairingCodeCodec, QrPairingCodeCodec, Status } from '@matter/main/types';
-import { ConfigError } from './config.js';
+import { type ClientInvoke, type ClientRead, type Fabric, FabricAuthority, Invoke, PeerSet, Read } from '@matter/main/protocol';
+import { type EndpointNumber, ManualPairingCodeCodec, QrPairingCodeCodec, Status, VendorId } from '@matter/main/types';
+import { ConfigError, type MatterConfig, type MatterPairing } from './config.ts';
 
 const fabricLabel = 'Deye EcoFlow Orchestrator';
+
+/** What a decoded setup code contributes to commissioning. */
+interface SetupCredentials {
+  passcode: number;
+  discriminator?: number;
+  shortDiscriminator?: number;
+  vendorId?: VendorId;
+  productId?: number;
+}
 
 export class MatterError extends Error {
   name = 'MatterError';
 
-  // unreachable: the plug did not respond, as opposed to responding with something unusable.
-  constructor(message, { unreachable = false } = {}) {
+  /** The plug did not respond, as opposed to responding with something unusable. */
+  readonly unreachable: boolean;
+
+  constructor(message: string, { unreachable = false } = {}) {
     super(message);
     this.unreachable = unreachable;
   }
 }
 
 export class MatterController {
-  static async open(config) {
-    if (!config.nodeIds.every(NodeId.isOperationalNodeId)) {
+  static async open(config: MatterConfig): Promise<MatterController> {
+    if (!config.nodeIds.every(id => NodeId.isOperationalNodeId(NodeId(id)))) {
       throw new ConfigError('MATTER_NODE_IDS must be valid operational Matter node IDs');
     }
 
     // Keep library diagnostics out of the service log, including failures during setup-code handling.
-    Logger.destinations.default.write = () => {};
+    const destination = Logger.destinations.default;
+    if (destination) destination.write = () => {};
     await mkdir(config.storagePath, { recursive: true, mode: 0o700 });
     const environment = Environment.default;
     environment.vars.set('storage.path', config.storagePath);
@@ -45,8 +57,8 @@ export class MatterController {
       const authority = await node.env.load(FabricAuthority);
       const fabric = await authority.defaultFabric({ adminFabricLabel: fabricLabel });
       await node.start();
-      for (const [id, networkAddress] of config.ipv4Addresses ?? []) {
-        const address = fabric.addressOf(id);
+      for (const [id, networkAddress] of config.ipv4Addresses) {
+        const address = fabric.addressOf(NodeId(id));
         const peer = node.peers.get(address);
         if (peer?.lifecycle.isCommissioned) {
           peer.env.get(PeerSet).for(address).descriptor.operationalAddress = networkAddress;
@@ -59,25 +71,30 @@ export class MatterController {
     }
   }
 
-  constructor(node, fabric, config) {
+  readonly node: ServerNode;
+  readonly fabric: Fabric;
+  readonly config: MatterConfig;
+
+  constructor(node: ServerNode, fabric: Fabric, config: MatterConfig) {
     this.node = node;
     this.fabric = fabric;
     this.config = config;
   }
 
-  #peer(id) {
-    return this.node.peers.get(this.fabric.addressOf(id));
+  #peer(id: bigint): ClientNode | undefined {
+    return this.node.peers.get(this.fabric.addressOf(NodeId(id)));
   }
 
-  async commission({ id, code }, signal) {
+  async commission({ id, code }: MatterPairing, signal?: AbortSignal): Promise<boolean> {
     if (this.#peer(id)?.lifecycle.isCommissioned) return false;
-    let credentials;
+    let credentials: SetupCredentials;
     try {
       if (code.startsWith('MT:')) {
         const payloads = QrPairingCodeCodec.decode(code);
-        if (payloads.length !== 1) throw new Error();
-        const { passcode, discriminator, vendorId, productId } = payloads[0];
-        credentials = { passcode, discriminator, vendorId: vendorId || undefined, productId: productId || undefined };
+        const [payload] = payloads;
+        if (payloads.length !== 1 || !payload) throw new Error();
+        const { passcode, discriminator, vendorId, productId } = payload;
+        credentials = { passcode, discriminator, vendorId: vendorId ? VendorId(vendorId) : undefined, productId: productId || undefined };
       } else {
         credentials = ManualPairingCodeCodec.decode(code);
       }
@@ -87,7 +104,7 @@ export class MatterController {
 
     await this.node.peers.commission({
       ...credentials,
-      nodeId: id,
+      nodeId: NodeId(id),
       fabric: this.fabric,
       discoveryCapabilities: { onIpNetwork: true, ble: false },
       autoSubscribe: false,
@@ -98,7 +115,7 @@ export class MatterController {
     return true;
   }
 
-  async syncPlug(id, desired, signal) {
+  async syncPlug(id: bigint, desired: boolean, signal?: AbortSignal): Promise<boolean> {
     const peer = this.#peer(id);
     if (!peer?.lifecycle.isCommissioned) {
       throw new MatterError('node is not commissioned in this store. Pair it or import the saved Matter data');
@@ -116,34 +133,40 @@ export class MatterController {
     }
   }
 
-  async #sync(peer, desired, abort) {
+  async #sync(peer: ClientNode, desired: boolean, abort: AbortSignal): Promise<boolean> {
     const request = Read(
       Read.Attribute({ cluster: Descriptor, attributes: 'deviceTypeList' }),
       Read.Attribute({ cluster: OnOff, attributes: 'onOff' }),
     );
-    const plugEndpoints = new Set();
-    const states = new Map();
-    for await (const chunk of peer.interaction.read({ ...request, includeKnownVersions: true, abort })) {
-      for await (const { kind, path, value } of chunk) {
-        if (kind !== 'attr-value' || path.endpointId === 0) continue;
+    const plugEndpoints = new Set<EndpointNumber>();
+    const states = new Map<EndpointNumber, boolean>();
+    // peer.interaction is declared generically, but a ClientNode serves client requests, which carry these options.
+    const read: ClientRead = { ...request, includeKnownVersions: true, abort };
+    for await (const chunk of peer.interaction.read(read)) {
+      for await (const report of chunk) {
+        if (report.kind !== 'attr-value' || report.path.endpointId === 0) continue;
+        const { path, value } = report;
         if (path.clusterId === Descriptor.id && Array.isArray(value)
-            && value.some(type => type.deviceType === OnOffPlugInUnitDevice.deviceType)) {
+            && value.some((type: { deviceType?: number }) => type.deviceType === OnOffPlugInUnitDevice.deviceType)) {
           plugEndpoints.add(path.endpointId);
         }
         if (path.clusterId === OnOff.id && typeof value === 'boolean') states.set(path.endpointId, value);
       }
     }
     const endpoints = [...plugEndpoints];
-    if (endpoints.length !== 1 || !states.has(endpoints[0])) {
+    const [endpoint] = endpoints;
+    if (endpoints.length !== 1 || endpoint === undefined || !states.has(endpoint)) {
       throw new MatterError('could not read an unambiguous On/Off plug endpoint');
     }
-    const [endpoint] = endpoints;
     if (states.get(endpoint) === desired) return false;
 
     abort.throwIfAborted();
-    const command = Invoke({ commands: [{ endpoint, cluster: OnOff, command: desired ? 'on' : 'off' }] });
+    const command: ClientInvoke = {
+      ...Invoke({ commands: [{ endpoint, cluster: OnOff, command: desired ? 'on' : 'off' }] }),
+      abort,
+    };
     let acknowledged = false;
-    for await (const chunk of peer.interaction.invoke({ ...command, abort })) {
+    for await (const chunk of peer.interaction.invoke(command)) {
       for await (const response of chunk) {
         if (response.kind === 'cmd-status' && response.status === Status.Success) acknowledged = true;
       }
@@ -152,7 +175,7 @@ export class MatterController {
     return true;
   }
 
-  async close() {
+  async close(): Promise<void> {
     await this.node.close();
   }
 }

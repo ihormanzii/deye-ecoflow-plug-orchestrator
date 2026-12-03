@@ -3,14 +3,66 @@ import { isIPv4 } from 'node:net';
 
 export class ConfigError extends Error {}
 
-export function readConfig(env) {
-  function required(name) {
+export type LogLevel = 'INFO' | 'WARN' | 'ERROR';
+
+export interface GridConfig {
+  keys: string[];
+  offMax: number;
+  onMin: number;
+  maxAge: number;
+}
+
+export interface DeyeConfig {
+  apiUrl: string;
+  appId: string;
+  appSecret: string;
+  email: string;
+  password: string;
+  deviceSn: string;
+  timeoutMs: number;
+  grid: GridConfig;
+}
+
+export interface NetworkAddress {
+  ip: string;
+  port: number;
+  type: 'udp';
+}
+
+export interface MatterPairing {
+  id: bigint;
+  code: string;
+}
+
+export interface MatterConfig {
+  nodeIds: bigint[];
+  ipv4Addresses: Map<bigint, NetworkAddress>;
+  pairing: MatterPairing | undefined;
+  storagePath: string;
+  backupPath: string | undefined;
+  commissioningTimeout: number;
+  operationTimeoutMs: number;
+  mdnsInterface: string | undefined;
+}
+
+export interface Config {
+  deye: DeyeConfig;
+  matter: MatterConfig;
+  pollIntervalMs: number;
+  logLevel: LogLevel;
+}
+
+const logLevels: readonly LogLevel[] = ['INFO', 'WARN', 'ERROR'];
+const isLogLevel = (value: string): value is LogLevel => (logLevels as readonly string[]).includes(value);
+
+export function readConfig(env: Record<string, string | undefined>): Config {
+  function required(name: string): string {
     const value = env[name];
     if (!value?.trim()) throw new ConfigError(`${name} is required`);
     return value;
   }
 
-  function list(name) {
+  function list(name: string): string[] {
     const values = required(name).split(',').map(value => value.trim());
     if (values.includes('') || new Set(values).size !== values.length) {
       throw new ConfigError(`${name} must contain unique, nonempty values`);
@@ -18,7 +70,7 @@ export function readConfig(env) {
     return values;
   }
 
-  function seconds(name) {
+  function seconds(name: string): number {
     const value = Number(required(name));
     if (!Number.isSafeInteger(value) || value < 1 || value * 1000 > 2 ** 31 - 1) {
       throw new ConfigError(`${name} must be a positive integer within the timer range`);
@@ -26,7 +78,7 @@ export function readConfig(env) {
     return value;
   }
 
-  function volts(name) {
+  function volts(name: string): number {
     const value = Number(required(name));
     if (!Number.isFinite(value) || value < 0) {
       throw new ConfigError(`${name} must be a finite, nonnegative voltage`);
@@ -35,7 +87,7 @@ export function readConfig(env) {
   }
 
   const url = URL.parse(required('DEYE_API_URL'));
-  if (url?.protocol !== 'https:' || url.username || url.password || url.pathname !== '/'
+  if (!url || url.protocol !== 'https:' || url.username || url.password || url.pathname !== '/'
       || url.search || url.hash) {
     throw new ConfigError('DEYE_API_URL must be an HTTPS origin');
   }
@@ -44,18 +96,18 @@ export function readConfig(env) {
   const onMin = volts('GRID_ON_MIN_VOLTS');
   if (offMax >= onMin) throw new ConfigError('GRID_OFF_MAX_VOLTS must be less than GRID_ON_MIN_VOLTS');
 
-  function nodeId(value, name) {
-    if (!/^[1-9]\d{0,19}$/.test(value)) throw new ConfigError(`${name} requires decimal Matter node IDs`);
+  function nodeId(value: string | undefined, name: string): bigint {
+    if (!value || !/^[1-9]\d{0,19}$/.test(value)) throw new ConfigError(`${name} requires decimal Matter node IDs`);
     return BigInt(value);
   }
 
   const nodeIds = list('MATTER_NODE_IDS').map(value => nodeId(value, 'MATTER_NODE_IDS'));
-  const ipv4Addresses = new Map();
+  const ipv4Addresses = new Map<bigint, NetworkAddress>();
   if (env.MATTER_NODE_IPV4_ADDRESSES?.trim()) {
     for (const entry of list('MATTER_NODE_IPV4_ADDRESSES')) {
       const match = /^(\d+)=([^:]+):(\d+)$/.exec(entry);
       if (!match) throw new ConfigError('MATTER_NODE_IPV4_ADDRESSES entries must use node-id=IPv4:port');
-      const [, idText, ip, portText] = match;
+      const [, idText, ip = '', portText] = match;
       const id = nodeId(idText, 'MATTER_NODE_IPV4_ADDRESSES');
       const port = Number(portText);
       if (!isIPv4(ip) || port < 1 || port > 65535 || !nodeIds.includes(id) || ipv4Addresses.has(id)) {
@@ -65,13 +117,13 @@ export function readConfig(env) {
     }
   }
 
-  let pairing;
+  let pairing: MatterPairing | undefined;
   if (env.MATTER_PAIRING?.trim()) {
     const match = /^([^:]+):((?:\d{11}|\d{21})|MT:[0-9A-Z.-]+)$/.exec(env.MATTER_PAIRING.trim());
     if (!match) throw new ConfigError('MATTER_PAIRING must contain a node ID and a Matter setup code');
     const id = nodeId(match[1], 'MATTER_PAIRING');
     if (!nodeIds.includes(id)) throw new ConfigError('MATTER_PAIRING node ID must be in MATTER_NODE_IDS');
-    pairing = { id, code: match[2] };
+    pairing = { id, code: match[2] ?? '' };
   }
 
   const storagePath = required('MATTER_STORAGE_PATH');
@@ -79,7 +131,7 @@ export function readConfig(env) {
   const backupPath = env.MATTER_BACKUP_PATH?.trim();
   if (backupPath && !isAbsolute(backupPath)) throw new ConfigError('MATTER_BACKUP_PATH must be an absolute path');
   const logLevel = required('LOG_LEVEL').trim().toUpperCase();
-  if (!['INFO', 'WARN', 'ERROR'].includes(logLevel)) throw new ConfigError('LOG_LEVEL must be INFO, WARN, or ERROR');
+  if (!isLogLevel(logLevel)) throw new ConfigError('LOG_LEVEL must be INFO, WARN, or ERROR');
 
   return {
     deye: {
