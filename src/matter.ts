@@ -1,12 +1,17 @@
 import { mkdir } from 'node:fs/promises';
-import { type ClientNode, ControllerBehavior, Environment, Logger, NodeId, Seconds, ServerNode } from '@matter/main';
+import {
+  type ClientNode, ControllerBehavior, Environment, Logger, NetworkError, NodeId, NoResponseTimeoutError, Seconds, ServerNode,
+} from '@matter/main';
 import { Descriptor } from '@matter/main/clusters/descriptor';
 import { OnOff } from '@matter/main/clusters/on-off';
 import { OnOffPlugInUnitDevice } from '@matter/main/devices/on-off-plug-in-unit';
-import { type ClientInvoke, type ClientRead, type Fabric, FabricAuthority, Invoke, PeerSet, Read } from '@matter/main/protocol';
+import {
+  type ClientInvoke, type ClientRead, type Fabric, FabricAuthority, Invoke, PeerSet, Read,
+  SessionClosedError, TransientPeerCommunicationError,
+} from '@matter/main/protocol';
 import { type EndpointNumber, ManualPairingCodeCodec, QrPairingCodeCodec, Status, VendorId } from '@matter/main/types';
 import { ConfigError, type MatterConfig, type MatterPairing } from './config.ts';
-import { MatterError } from './errors.ts';
+import { describeError, MatterError } from './errors.ts';
 import { withDeadline } from './requests.ts';
 
 const fabricLabel = 'Deye EcoFlow Orchestrator';
@@ -47,13 +52,6 @@ export class MatterController {
       const authority = await node.env.load(FabricAuthority);
       const fabric = await authority.defaultFabric({ adminFabricLabel: fabricLabel });
       await node.start();
-      for (const [id, networkAddress] of config.ipv4Addresses) {
-        const address = fabric.addressOf(NodeId(id));
-        const peer = node.peers.get(address);
-        if (peer?.lifecycle.isCommissioned) {
-          peer.env.get(PeerSet).for(address).descriptor.operationalAddress = networkAddress;
-        }
-      }
       return new MatterController(node, fabric, config);
     } catch (error) {
       await node.close();
@@ -120,19 +118,35 @@ export class MatterController {
   /** Runs an operation on a commissioned plug within the operation deadline. */
   async #withPlug<T>(id: bigint, signal: AbortSignal | undefined,
     operation: (peer: ClientNode, abort: AbortSignal) => Promise<T>): Promise<T> {
-    const peer = this.#peer(id);
+    signal?.throwIfAborted();
+    const address = this.fabric.addressOf(NodeId(id));
+    const peer = this.node.peers.get(address);
     if (!peer?.lifecycle.isCommissioned) {
       throw new MatterError('node is not commissioned in this store. Pair it or import the saved Matter data');
     }
+
+    const connection = peer.env.get(PeerSet).for(address);
+    const configuredAddress = this.config.ipv4Addresses.get(id);
+    if (configuredAddress && !connection.hasSession) connection.descriptor.operationalAddress = configuredAddress;
 
     const { deadline, signal: abort } = withDeadline(this.config.operationTimeoutMs, signal);
     try {
       return await operation(peer, abort);
     } catch (error) {
-      if (deadline.aborted && !signal?.aborted && !(error instanceof MatterError)) {
-        throw new MatterError(`no response within ${this.config.operationTimeoutMs / 1000} s`, { unreachable: true });
+      if (signal?.aborted) throw error;
+      const failure = deadline.aborted && !(error instanceof MatterError)
+        ? new MatterError(`no response within ${this.config.operationTimeoutMs / 1000} s`, { unreachable: true })
+        : error;
+      if ((failure instanceof MatterError && failure.unreachable) || failure instanceof TransientPeerCommunicationError
+          || failure instanceof NetworkError || failure instanceof NoResponseTimeoutError || failure instanceof SessionClosedError) {
+        // Cancelling a request can leave a handshake or a stale session alive. Drop only this peer's connection.
+        try {
+          await connection.disconnect(failure);
+        } catch (resetError) {
+          throw new MatterError(`could not reset the Matter connection (${describeError(resetError)})`, { unreachable: true });
+        }
       }
-      throw error;
+      throw failure;
     }
   }
 

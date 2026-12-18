@@ -10,7 +10,7 @@ At startup it checks each connection once, read-only, and logs `OK` or `FAIL` fo
 
 1. Reads the grid voltage from Deye Cloud.
 2. Decides the grid state: **GRID_ON** if every configured voltage is at or above `GRID_ON_MIN_VOLTS`, **GRID_OFF** if every voltage is at or below `GRID_OFF_MAX_VOLTS`, otherwise **UNKNOWN**. Stale, missing or odd readings and request errors are also UNKNOWN, and the plugs are left alone.
-3. Reads each plug over Matter on your LAN and switches it only if needed. An unreachable plug is retried on the next poll.
+3. Reads each plug over Matter on your LAN and switches it only if needed. After a timeout or connection error, the service drops that plug's Matter session and reconnects on the next poll with known grid status. The saved pairing is reused.
 4. Optionally posts one Telegram message listing the plugs that switched.
 
 It's one Node.js 24 process in TypeScript (run directly, no build step) with one dependency, [matter.js](https://github.com/matter-js/matter.js/tree/v0.18.1).
@@ -130,6 +130,7 @@ The service never stops by itself. Docker marks it **unhealthy** only after 3 po
 ## Limits
 
 - Outage detection needs the Deye logger, internet, router, Mac and plugs to stay powered. Without fresh readings the state is UNKNOWN and the plugs stay as they are.
+- Docker Desktop uses the IPv4 addresses in `MATTER_NODE_IPV4_ADDRESSES` for direct connections. Reserve those addresses in your router so they stay valid after the plugs reconnect to Wi-Fi.
 - Pairing needs plugs already on Wi-Fi. It checks the setup code and device credentials, but not the public certification ledger.
 
 ## Development
